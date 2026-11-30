@@ -159,7 +159,6 @@ class EchoTool(BaseTool):
     async def execute(self, **kwargs) -> ToolResult:
         msg = kwargs.get("message", "")
         return ToolResult(
-            tool_id="",
             tool_name="echo",
             success=True,
             output=f"Echo: {msg}",
@@ -182,7 +181,6 @@ class FailingTool(BaseTool):
 
     async def execute(self, **kwargs) -> ToolResult:
         return ToolResult(
-            tool_id="",
             tool_name="failing",
             success=False,
             output="",
@@ -210,7 +208,6 @@ class WriteTool(BaseTool):
     async def execute(self, **kwargs) -> ToolResult:
         content = kwargs.get("content", "")
         return ToolResult(
-            tool_id="",
             tool_name="write_stuff",
             success=True,
             output=f"Wrote: {content}",
@@ -265,7 +262,6 @@ class DangerousTool(BaseTool):
     async def execute(self, **kwargs) -> ToolResult:
         cmd = kwargs.get("command", "")
         return ToolResult(
-            tool_id="",
             tool_name="dangerous_cmd",
             success=True,
             output=f"Ran: {cmd}",
@@ -295,7 +291,6 @@ class RecordingTool(BaseTool):
     async def execute(self, **kwargs) -> ToolResult:
         self._log.append("tool")
         return ToolResult(
-            tool_id="",
             tool_name=self.name,
             success=True,
             output=f"Ran: {kwargs.get('content', '')}",
@@ -860,7 +855,6 @@ class PathTool(BaseTool):
 
     async def execute(self, **kwargs) -> ToolResult:
         return ToolResult(
-            tool_id="",
             tool_name=self.name,
             success=True,
             output=f"Read: {kwargs.get('file_path')}",
@@ -2416,7 +2410,6 @@ class TestDynamicToolSchemas:
 
             async def execute(self, **kwargs) -> ToolResult:
                 return ToolResult(
-                    tool_id="",
                     tool_name="late_tool",
                     success=True,
                     output="late",
@@ -2431,7 +2424,6 @@ class TestDynamicToolSchemas:
                 if "late_tool" not in registry:
                     registry.register(LateTool())
                 return ToolResult(
-                    tool_id="",
                     tool_name="register_late_tool",
                     success=True,
                     output="registered",

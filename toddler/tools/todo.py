@@ -259,7 +259,6 @@ class TodoWriteTool(BaseTool):
             items = parse_todos(todos)
         except TodoValidationError as exc:
             return ToolResult(
-                tool_id="",
                 tool_name=self.name,
                 success=False,
                 output="",
@@ -275,7 +274,6 @@ class TodoWriteTool(BaseTool):
             else f"Todo list updated ({len(items)} items)."
         )
         return ToolResult(
-            tool_id="",
             tool_name=self.name,
             success=True,
             output=output,

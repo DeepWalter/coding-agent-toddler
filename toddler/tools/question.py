@@ -303,7 +303,6 @@ class QuestionTool(BaseTool):
             if not text:
                 lines.append(f"   {choice.content}")
         return ToolResult(
-            tool_id="",
             tool_name=self.name,
             success=True,
             output="\n".join(lines),

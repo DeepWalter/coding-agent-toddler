@@ -238,7 +238,7 @@ class ProbeTool(BaseTool):
     path_params = ("file_path",)
 
     async def execute(self, **kwargs) -> ToolResult:  # pragma: no cover
-        return ToolResult("", self.name, True, "")
+        return ToolResult(self.name, True, "")
 
 
 class TestToolScope:

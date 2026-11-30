@@ -350,7 +350,7 @@ class TestAgentLoopRecordUsageIntegration:
 
             async def execute(self, **kwargs) -> ToolResult:
                 return ToolResult(
-                    tool_id="", tool_name="echo",
+                    tool_name="echo",
                     success=True, output=f"Echo: {kwargs.get('message', '')}",
                 )
 

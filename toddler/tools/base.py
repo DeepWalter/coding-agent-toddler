@@ -134,12 +134,16 @@ class ToolCall:
 
 @dataclass
 class ToolResult:
-    """The outcome of executing a tool."""
+    """The outcome of executing a tool.
 
-    tool_id: str
+    A tool fills in everything but ``tool_id``: it never sees the call
+    id, so the executor stamps it on the way out.
+    """
+
     tool_name: str
     success: bool
     output: str
+    tool_id: str = ""  # stamped by the executor — a tool never sees it
     checkpoint_id: str | None = None   # set when a checkpoint was created
     error: str | None = None
     metadata: dict = field(default_factory=dict)

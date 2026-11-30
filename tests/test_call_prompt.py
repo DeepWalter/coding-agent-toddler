@@ -52,7 +52,7 @@ class _BareTool(BaseTool):
 
     async def execute(self, **kwargs) -> ToolResult:  # noqa: ARG002
         return ToolResult(
-            tool_id="", tool_name=self.name, success=True, output=""
+            tool_name=self.name, success=True, output=""
         )
 
 

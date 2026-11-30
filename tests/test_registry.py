@@ -40,7 +40,6 @@ class EchoTool(BaseTool):
 
     async def execute(self, **kwargs) -> ToolResult:
         return ToolResult(
-            tool_id="",
             tool_name=self.name,
             success=True,
             output=str(kwargs.get("text", "")),

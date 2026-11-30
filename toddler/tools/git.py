@@ -64,7 +64,6 @@ def _resolve_repo_path(repo_path: str | None) -> str:
 def _git_error(tool_name: str, stderr: str, returncode: int) -> ToolResult:
     """Build a standard error result for git failures."""
     return ToolResult(
-        tool_id="",
         tool_name=tool_name,
         success=False,
         output="",
@@ -148,13 +147,12 @@ class GitStatus(_RepoScopedTool):
             stdout, stderr, rc = await _git("status", "--short", cwd=cwd)
         except TimeoutError:
             return ToolResult(
-                tool_id="", tool_name=self.name, success=False, output="",
+                tool_name=self.name, success=False, output="",
                 error="git status timed out.",
             )
         if rc != 0:
             return _git_error(self.name, stderr, rc)
         return ToolResult(
-            tool_id="",
             tool_name=self.name,
             success=True,
             output=_truncate(stdout.strip()) or "Working tree clean.",
@@ -231,14 +229,13 @@ class GitDiff(_RepoScopedTool):
             stdout, stderr, rc = await _git(*args, cwd=cwd)
         except TimeoutError:
             return ToolResult(
-                tool_id="", tool_name=self.name, success=False, output="",
+                tool_name=self.name, success=False, output="",
                 error="git diff timed out.",
             )
         if rc != 0:
             return _git_error(self.name, stderr, rc)
 
         return ToolResult(
-            tool_id="",
             tool_name=self.name,
             success=True,
             output=_truncate(stdout.strip()) or "(no changes)",
@@ -315,14 +312,13 @@ class GitLog(_RepoScopedTool):
             stdout, stderr, rc = await _git(*args, cwd=cwd)
         except TimeoutError:
             return ToolResult(
-                tool_id="", tool_name=self.name, success=False, output="",
+                tool_name=self.name, success=False, output="",
                 error="git log timed out.",
             )
         if rc != 0:
             return _git_error(self.name, stderr, rc)
 
         return ToolResult(
-            tool_id="",
             tool_name=self.name,
             success=True,
             output=_truncate(stdout.strip()) or "(no commits)",
@@ -379,14 +375,13 @@ class GitCommit(_RepoScopedTool):
             )
         except TimeoutError:
             return ToolResult(
-                tool_id="", tool_name=self.name, success=False, output="",
+                tool_name=self.name, success=False, output="",
                 error="git commit timed out.",
             )
         if rc != 0:
             return _git_error(self.name, stderr, rc)
 
         return ToolResult(
-            tool_id="",
             tool_name=self.name,
             success=True,
             output=_truncate(stdout.strip()),
@@ -472,14 +467,13 @@ class GitBranch(_RepoScopedTool):
             stdout, stderr, rc = await _git(*args, cwd=cwd)
         except TimeoutError:
             return ToolResult(
-                tool_id="", tool_name=self.name, success=False, output="",
+                tool_name=self.name, success=False, output="",
                 error="git branch timed out.",
             )
         if rc != 0:
             return _git_error(self.name, stderr, rc)
 
         return ToolResult(
-            tool_id="",
             tool_name=self.name,
             success=True,
             output=_truncate(stdout.strip()) or "(no branches)",
@@ -491,13 +485,12 @@ class GitBranch(_RepoScopedTool):
             stdout, stderr, rc = await _git("branch", name, cwd=cwd)
         except TimeoutError:
             return ToolResult(
-                tool_id="", tool_name=self.name, success=False, output="",
+                tool_name=self.name, success=False, output="",
                 error="git branch timed out.",
             )
         if rc != 0:
             return _git_error(self.name, stderr, rc)
         return ToolResult(
-            tool_id="",
             tool_name=self.name,
             success=True,
             output=f"Created branch '{name}'.",
@@ -509,13 +502,12 @@ class GitBranch(_RepoScopedTool):
             stdout, stderr, rc = await _git("branch", "-d", name, cwd=cwd)
         except TimeoutError:
             return ToolResult(
-                tool_id="", tool_name=self.name, success=False, output="",
+                tool_name=self.name, success=False, output="",
                 error="git branch timed out.",
             )
         if rc != 0:
             return _git_error(self.name, stderr, rc)
         return ToolResult(
-            tool_id="",
             tool_name=self.name,
             success=True,
             output=_truncate(stdout.strip()) or f"Deleted branch '{name}'.",

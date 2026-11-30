@@ -153,7 +153,7 @@ class TestDeclarationIsUntouched:
 
             async def execute(self, **kwargs) -> ToolResult:
                 return ToolResult(
-                    tool_id="", tool_name=self.name, success=True, output="",
+                    tool_name=self.name, success=True, output="",
                 )
 
         with pytest.raises(ValueError, match=CALL_DESCRIPTION_PARAM):
@@ -222,7 +222,7 @@ class TestOptOut:
 
             async def execute(self, **kwargs) -> ToolResult:
                 return ToolResult(
-                    tool_id="", tool_name=self.name, success=True, output="",
+                    tool_name=self.name, success=True, output="",
                 )
 
         with pytest.raises(ValueError, match=CALL_DESCRIPTION_PARAM):
@@ -266,7 +266,7 @@ class ProbeTool(BaseTool):
     async def execute(self, message: str) -> ToolResult:
         self.seen = {"message": message}
         return ToolResult(
-            tool_id="", tool_name=self.name, success=True, output=message,
+            tool_name=self.name, success=True, output=message,
         )
 
     @property

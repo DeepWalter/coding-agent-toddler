@@ -106,7 +106,6 @@ class Grep(BaseTool):
         named = display_path(path)
         if not search_path.exists():
             return ToolResult(
-                tool_id="",
                 tool_name=self.name,
                 success=False,
                 output="",
@@ -132,7 +131,6 @@ class Grep(BaseTool):
             )
         except TimeoutError:
             return ToolResult(
-                tool_id="",
                 tool_name=self.name,
                 success=False,
                 output="",
@@ -156,7 +154,6 @@ class Grep(BaseTool):
         if proc.returncode not in (0, 1):
             # returncode 1 = no matches (not an error); >1 = real error
             return ToolResult(
-                tool_id="",
                 tool_name=self.name,
                 success=False,
                 output=output,
@@ -188,7 +185,6 @@ class Grep(BaseTool):
             regex = re.compile(pattern, flags)
         except re.error as exc:
             return ToolResult(
-                tool_id="",
                 tool_name=self.name,
                 success=False,
                 output="",
@@ -319,7 +315,6 @@ def _match_result(
         metadata["fallback"] = True
 
     return ToolResult(
-        tool_id="",
         tool_name=tool_name,
         success=True,
         output=text or f"No matches found for pattern: {pattern}",
@@ -393,7 +388,6 @@ class Glob(BaseTool):
         base = display_path(path)
         if not base.is_dir():
             return ToolResult(
-                tool_id="",
                 tool_name=self.name,
                 success=False,
                 output="",
@@ -406,7 +400,6 @@ class Glob(BaseTool):
 
         if not matches:
             return ToolResult(
-                tool_id="",
                 tool_name=self.name,
                 success=True,
                 output=f"No files matching '{pattern}' in {base}",
@@ -429,7 +422,6 @@ class Glob(BaseTool):
             output += f"\n\n... ({len(matches) - max_results} more results not shown)"  # noqa: E501
 
         return ToolResult(
-            tool_id="",
             tool_name=self.name,
             success=True,
             output=output,

@@ -118,6 +118,12 @@ class ToolExecutor:
             kwargs.update(extra_params)
         try:
             result = await tool.execute(**kwargs)
+            # The tool never sees the call id — ``ToolResult`` defaults
+            # it to empty — and the executor is the only place that
+            # knows both ids, so stamp the call's on.  A success then
+            # reads like the failure paths below and beside it rather
+            # than as the one result shape with no id.
+            result.tool_id = call.tool_id
             result.checkpoint_id = result.checkpoint_id or checkpoint_id
             return result
         except Exception as exc:

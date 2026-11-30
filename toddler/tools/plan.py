@@ -204,7 +204,6 @@ class ProposePlanTool(BaseTool):
             )
         except PlanValidationError as exc:
             return ToolResult(
-                tool_id="",
                 tool_name=self.name,
                 success=False,
                 output="",
@@ -214,7 +213,6 @@ class ProposePlanTool(BaseTool):
                 ),
             )
         return ToolResult(
-            tool_id="",
             tool_name=self.name,
             success=True,
             output=(

@@ -69,7 +69,6 @@ class ReadFile(BaseTool):
         named = display_path(file_path)
         if not path.exists():
             return ToolResult(
-                tool_id="",
                 tool_name=self.name,
                 success=False,
                 output="",
@@ -77,7 +76,6 @@ class ReadFile(BaseTool):
             )
         if path.is_dir():
             return ToolResult(
-                tool_id="",
                 tool_name=self.name,
                 success=False,
                 output="",
@@ -88,7 +86,6 @@ class ReadFile(BaseTool):
             text = path.read_text(encoding="utf-8")
         except UnicodeDecodeError:
             return ToolResult(
-                tool_id="",
                 tool_name=self.name,
                 success=False,
                 output="",
@@ -111,7 +108,6 @@ class ReadFile(BaseTool):
 
         output = "\n".join(out_lines)
         return ToolResult(
-            tool_id="",
             tool_name=self.name,
             success=True,
             output=output,
@@ -179,7 +175,6 @@ class WriteFile(BaseTool):
             path.write_text(content, encoding="utf-8")
         except OSError as exc:
             return ToolResult(
-                tool_id="",
                 tool_name=self.name,
                 success=False,
                 output="",
@@ -187,7 +182,6 @@ class WriteFile(BaseTool):
             )
 
         return ToolResult(
-            tool_id="",
             tool_name=self.name,
             success=True,
             output=f"Wrote {len(content)} bytes to {named}.",
@@ -274,7 +268,6 @@ class EditFile(BaseTool):
 
         if not path.exists():
             return ToolResult(
-                tool_id="",
                 tool_name=self.name,
                 success=False,
                 output="",
@@ -282,7 +275,6 @@ class EditFile(BaseTool):
             )
         if path.is_dir():
             return ToolResult(
-                tool_id="",
                 tool_name=self.name,
                 success=False,
                 output="",
@@ -293,7 +285,6 @@ class EditFile(BaseTool):
             original = path.read_text(encoding="utf-8")
         except UnicodeDecodeError:
             return ToolResult(
-                tool_id="",
                 tool_name=self.name,
                 success=False,
                 output="",
@@ -304,7 +295,6 @@ class EditFile(BaseTool):
 
         if count == 0:
             return ToolResult(
-                tool_id="",
                 tool_name=self.name,
                 success=False,
                 output="",
@@ -317,7 +307,6 @@ class EditFile(BaseTool):
 
         if not replace_all and count > 1:
             return ToolResult(
-                tool_id="",
                 tool_name=self.name,
                 success=False,
                 output="",
@@ -341,7 +330,6 @@ class EditFile(BaseTool):
             path.write_text(modified, encoding="utf-8")
         except OSError as exc:
             return ToolResult(
-                tool_id="",
                 tool_name=self.name,
                 success=False,
                 output="",
@@ -350,7 +338,6 @@ class EditFile(BaseTool):
 
         replaced = count if replace_all else 1
         return ToolResult(
-            tool_id="",
             tool_name=self.name,
             success=True,
             output=f"Replaced {replaced} occurrence(s) in {named}.",

@@ -506,7 +506,6 @@ class Shell(BaseTool):
         cwd = str(_working_dir(working_dir))
         if working_dir and not Path(cwd).is_dir():
             return ToolResult(
-                tool_id="",
                 tool_name=self.name,
                 success=False,
                 output="",
@@ -525,7 +524,6 @@ class Shell(BaseTool):
             )
         except TimeoutError:
             return ToolResult(
-                tool_id="",
                 tool_name=self.name,
                 success=False,
                 output="",
@@ -534,7 +532,6 @@ class Shell(BaseTool):
             )
         except Exception as exc:
             return ToolResult(
-                tool_id="",
                 tool_name=self.name,
                 success=False,
                 output="",
@@ -558,7 +555,6 @@ class Shell(BaseTool):
 
         success = returncode == 0
         return ToolResult(
-            tool_id="",
             tool_name=self.name,
             success=success,
             output=output or "(no output)",
