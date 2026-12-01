@@ -1,5 +1,25 @@
 # Tool-Driven Plan Mode
 
+> **Revision — final implementation.** The approved design changed after this
+> plan was first written: plan approval is now an ordinary tool gate.
+> `PlanProposed`, `SessionManager.approve_plan` / `reject_plan`, the
+> `approve_plan` / `reject_plan` ws commands, the `plan_proposed` frame,
+> `hello.plan`, the web plan block / line / dock and the "Approve and run
+> automatic" row are **gone**. `propose_plan` is a visible `INTERACT` tool
+> whose pause arrives as `AgentPaused`, carrying the markdown as its
+> `content` with `content_format="markdown"`; the user approves, denies, or
+> redirects it through `answer_tool_call` (ws `answer_tool`), exactly like
+> any other tool. A successful `ToolCallEnd(propose_plan)` arms execution.
+> The document is too long for the console, so the web keeps a title-only
+> card (the title reopens the document) and opens it in the editor when the
+> plan is proposed; the gate asks without it.  The CLI prints the document
+> before the gate and keeps the call as a row. `_plan_tool_id` and
+> `_proposed_plan` no longer exist; staleness is
+> `AgentLoop.answer_tool_call`'s own check.
+> Permission-changing approval rows (auto accept) are a follow-up. The
+> commit-by-commit **Implementation** section below is the historical
+> staging record; where it conflicts with this revision, the revision wins.
+
 ## Context
 
 Plan mode currently runs as two loops. `Planner` owns an
@@ -45,8 +65,9 @@ list).
 - One `AgentLoop.run` per plan turn: explore → propose → approve → execute.
 - The plan is authored in context by the model that did the research, as
   markdown the user reads.
-- Plan approval keeps the existing wire protocol (`PlanProposed`,
-  `approve_plan` / `reject_plan`) and both frontends' decision UI.
+- Plan approval is the ordinary tool gate: `AgentPaused` plus
+  `answer_tool_call`, with no plan-specific event, session facade, or ws
+  command.  The plan rides the prompt's markdown `content`.
 - Progress tracking is decoupled from the plan and reusable in plain
   execution turns.
 - Delete `Planner`, `PlanStep`, `PlanState`, `plan_update`, `PlanStepUpdate`,
@@ -71,11 +92,11 @@ process_turn (one AgentLoop.run, PLAN)
   ├─ explore with read/search tools
   ├─ LLM calls propose_plan({title, plan_markdown})
   ├─ loop pauses (Permission.INTERACT)
-  │    SessionManager translates AgentPaused → PlanProposed   (wire unchanged)
-  │    user decides via approve_plan / reject_plan            (API unchanged)
+  │    AgentPaused carries the plan markdown as prompt content
+  │    the user answers via answer_tool_call (approve / deny / feedback)
   ├─ approve → tool runs, returns a short ack
-  │    SessionManager: PLAN → EXECUTING,
-  │    ContextManager.set_mode("execute"), permission mode,
+  │    ToolCallEnd(propose_plan) → PLAN → EXECUTING,
+  │    ContextManager.set_mode("execute"),
   │    deregister propose_plan, register todo_write
   ├─ execute in the SAME loop; the model calls todo_write
   │    SessionManager emits TodoUpdate after each ToolCallEnd
@@ -90,46 +111,43 @@ process_turn (one AgentLoop.run, PLAN)
 - **Cancel** → the loop's existing `AgentCancelled` path and the session's
   cancel repair, unchanged.
 
-## What stays the same
+## What the ordinary gate reuses
 
-- `PlanProposed` and the plan approval UI: the web plan document tab, plan
-  block and decision dock, and reconnect snapshot
-  ([events.py:319](toddler/web/events.py#L319),
-  [runners.py:344-347](toddler/web/runners.py#L344-L347),
-  [App.vue:62-110](website/src/App.vue#L62-L110),
-  [ConsoleDockPlanAsk.vue](website/src/components/ConsoleDockPlanAsk.vue));
-  the CLI alt-screen plan panel
-  ([renderer.py:1015](toddler/cli/renderer.py#L1015)).
-- `SessionManager.approve_plan(*, plan_id, permission_mode)` and
-  `reject_plan(*, plan_id, feedback)` — signatures and staleness semantics.
-- The ws protocol for approval: `approve_plan`, `reject_plan`,
-  `plan_proposed` ([ws.py:286-311](toddler/web/ws.py#L286-L311)).
-- The permission gate, checkpoints, cancel repair, title requests and token
-  accounting.
+- The permission gate's `SINGLE` pause and answer protocol
+  (`AgentPaused`, `PromptAnswer`, row levels) — the plan adds no choice
+  type and no answer command.
+- The prompt's `content` / `description` slots and the `content_format`
+  switch: a plan is markdown, a shell command is plain text.
+- `AgentLoop.answer_tool_call`'s staleness check, the cancel repair,
+  checkpoints, title requests and token accounting.
+- The web's one pause dock and the CLI's one gate handler; a plan's card
+  is the ordinary tool card, held title-only because its document belongs
+  in the editor.
 
 ## Key design decisions
 
-**1. The plan is markdown plus a short title.** `Plan` becomes
-`{id, title, markdown}`; `propose_plan` takes `{title, plan_markdown}`. The
-UI already renders markdown — `serialize_plan` ships
-`format_for_display()`'s text and the CLI prints the same
-([events.py:56-74](toddler/web/events.py#L56-L74)). The structured fields
-(`steps`, `rationale`, `risks`, `estimated_files_touched`) existed to feed
-the step panel and `plan_update`, not the document; once tracking is
-decoupled they have no consumer. The tool description asks for concrete
-sections (context, approach, ordered steps, files, risks, verification).
+**1. The plan is markdown plus a short title.** `Plan` is
+`{title, markdown}`; `propose_plan` takes `{title, plan_markdown}`.  The
+structured fields (`steps`, `rationale`, `risks`,
+`estimated_files_touched`) existed to feed the step panel and
+`plan_update`, not the document; once tracking is decoupled they have no
+consumer.  The tool description asks for concrete sections (context,
+approach, ordered steps, files, risks, verification).
 
-**2. Plan id = tool call id.** `plan.id = event.tool_id`. The existing
-`plan_id` round-trip then maps directly onto `answer_tool_call`'s `tool_id`
-staleness check ([loop.py:488-525](toddler/agent/loop.py#L488-L525)),
-replacing the hand-rolled decision state in `Planner.approve_plan` /
-`reject_plan`.
+**2. Plan identity is the tool call id.** There is no `Plan.id`: the
+pause's `tool_id` is the whole round-trip, and `answer_tool_call` already
+rejects a stale or duplicate answer ([loop.py:488-525](toddler/agent/loop.py#L488-L525)).
+A separate plan id would only duplicate that check.
 
-**3. The proposal tool is hidden and `INTERACT`.** `ProposePlanTool`
-declares `visible = False` (its effect is `PlanProposed`) and
-`in_default_registry = False` (registered for plan turns only).
-`SessionManager` synthesizes `PlanProposed` in place of the tool's
-`AgentPaused`; both frontends keep their plan UI unchanged.
+**3. The proposal tool is `INTERACT` and drawn.** `ProposePlanTool`
+declares `in_default_registry = False` (registered for plan turns only)
+and `visible = True`: the call *is* the record, so both frontends draw it
+— the web as a title-only tool card whose title opens the document in the
+editor (the start frame auto-opens it), the CLI as a row plus the document
+printed before the gate.  The document is too long for a console card or
+the gate dock, so neither draws it.  Its `AgentPaused` reaches the
+front-ends unchanged; `content_format = "markdown"` tells them the body is
+a document to read elsewhere rather than a command to check.
 
 **4. Progress is a general `todo_write` tool.** Whole-list replacement, no
 ids, statuses `pending` / `in_progress` / `completed`; at most one
@@ -139,22 +157,25 @@ shared per session. It is registered only while the turn is in `EXECUTING`
 — before a plain turn, or swapped in at plan approval — never during
 `PLAN`.
 
-**5. Approval and auto-accept stay at the session facade.** A `SINGLE`
-pause does not pass its chosen answer to `execute`
-([loop.py:823-835](toddler/agent/loop.py#L823-L835)), and both approve rows
-carry `ChoiceLevel.APPROVE`. `approve_plan(permission_mode=…)` sets gating
-and answers with the matching row index; the tool never needs to
-distinguish them.
+**5. Approval is the ordinary gate; permission-changing rows are
+deferred.**  A `SINGLE` pause's answer carries only the row index and a
+level, so the tool cannot learn which approve row was picked and the
+session cannot learn it either.  The plan therefore offers the default
+Approve / Deny / Feedback rows.  An "approve and run automatic" row needs
+a session-level mode channel; it was removed and is a follow-up.  Plan
+turns still pin `MANUAL` for the exploration phase; execution simply
+stays there.
 
-**6. Approval folds plan execution into `EXECUTING`.** The approve facade
-arms execution *before* answering the pause — transition `PLAN →
-EXECUTING`, `ContextManager.set_mode("execute")`, deregister
-`propose_plan`, register `todo_write` — so observers see the mode switch
-before the gating flip.  `ToolCallEnd` arms as a fallback for an approval
-answered directly through the loop.  There is no plan-execution mode: the
-only plan-specific guidance (follow the approved plan in order; stop and
-explain rather than deviate) rides in the tool result, and the ordinary
-EXECUTE prompt is the only execution prompt. No plan-step state is armed.
+**6. A successful `ToolCallEnd` arms execution.** `SessionManager` sees
+the proposal call end with `result.success` — the only outcome that means
+the gate granted it — and then transitions `PLAN → EXECUTING`, switches
+the prompt with `ContextManager.set_mode("execute")`, registers
+`todo_write`, and deregisters `propose_plan`.  The loop rebuilds tool
+schemas and the prompt per request, so the next request sees the swap.
+There is no plan-execution mode: the only plan-specific guidance (follow
+the approved plan in order; stop and explain rather than deviate) rides in
+the tool result, and the ordinary EXECUTE prompt is the only execution
+prompt.
 
 **7. The todo list is session-scoped and in-memory.** It survives turns
 within a conversation, is cleared when the model writes `[]` and on
@@ -196,7 +217,10 @@ exists only in `EXECUTING`.
 ## Implementation
 
 Eleven commits, grouped by phase; each is self-consistent with the suite
-green. The old `Planner` keeps working until the switch in phase C.
+green. The old `Planner` keeps working until the switch in phase C.  This
+section is the staging record as planned; the final approval mechanics are
+the Revision note above (the plan is an ordinary tool gate, and the plan
+event/facade/ws commands it describes were removed afterwards).
 
 ### Phase A — prerequisites
 
@@ -476,16 +500,16 @@ Cross-layer because removing an event must remove every consumer.
 
 | Area | Test |
 |------|------|
-| Plan model | `from_arguments`: title/markdown validation, unknown keys, id from the call |
-| Plan tool | schema, prompt rows/content, execute ack, hidden, `INTERACT` |
+| Plan model | `from_arguments`: title/markdown validation, unknown keys |
+| Plan tool | schema, markdown prompt content, default rows, execute ack, visible, `INTERACT` |
 | Todo tool | parse bounds/statuses/one-in-progress/empty-clear, state replace + snapshot |
 | Session (todos) | `TodoUpdate` after each change; works in plain and plan turns; cleared on new conversation |
-| Session (plan) | proposal synthesis, approve/reject/stale, one run per turn, `PLAN → EXECUTING` on approval, no `AgentPaused` forwarded |
+| Session (plan) | ordinary `AgentPaused`, answer by tool id (approve/deny/feedback/stale), one run per turn, `PLAN → EXECUTING` on the successful call |
 | Execution | `EXECUTE` prompt after approval, `propose_plan` deregistered, `todo_write` swapped in, progress emitted |
 | Modes | four-mode transitions; gating frozen only in `PLAN`; `todo_write` absent in `PLAN` |
-| UI protocol | `PlanProposed` / `todo_update` frames; `hello.todos`; `plan_step_update` gone |
-| Web | reconnect during the plan pause; todo checklist renders; plan doc uses markdown |
-| CLI | progress panel shows todos; plan text prints on proposal |
+| UI protocol | `agent_paused` with markdown content / `todo_update`; `hello.paused` and `hello.todos`; no plan-specific frame |
+| Web | reconnect during the plan pause via `hello.paused`; title-only plan card; the editor opens and reopens its document; todo checklist renders |
+| CLI | progress panel shows todos; plan prints before the gate; the call is a tool row |
 | Cancellation | Escape at the plan pause → `AgentCancelled` + repair |
 | Demo | `TEST=cli` `"plan"` runs the new flow end to end |
 
@@ -503,10 +527,10 @@ Cross-layer because removing an event must remove every consumer.
 TEST=cli .venv/bin/tod "plan"
 ```
 
-Manual matrix: `/plan` → explore → approve (manual), approve (auto),
-reject-with-feedback, reject; Escape at the plan pause; web reconnect
-mid-plan; todo checklist in a plain execute turn; plan document tab renders
-markdown.
+Manual matrix: `/plan` → explore → approve, reject-with-feedback, reject;
+Escape at the plan pause; web reconnect mid-plan (the pause's markdown
+restores the plan); todo checklist in a plain execute turn; the plan opens
+in the editor when proposed, and the title-only card reopens it.
 
 ## Behavior changes to accept
 
@@ -516,9 +540,16 @@ markdown.
   not add a retry round.
 - An invalid plan is a **retryable tool error** instead of
   `FatalAgentError`.
-- Reject-outright reports `AgentFinished(reason="All tool calls were denied
-  by the user.", stopped=True)`; the session can rewrite the reason if the
-  wording matters.
+- Reject-outright is the loop's all-denied end; the session rewrites the
+  reason to `"Plan rejected by user."` while the mode is `PLAN`.
+- Plan approval is an ordinary gate: the frontends send `answer_tool` with
+  the plan's tool id.  The "approve and run automatic" row is gone until
+  permission-changing choices are designed.
+- `propose_plan` is a visible call: the web transcript keeps a title-only
+  card whose title opens the document in the editor (auto-opened when the
+  plan is proposed, and not shown in the gate dock); the CLI keeps a row
+  plus the printed document.  It therefore survives a reload as part of
+  the transcript instead of living only in a plan event.
 - Proposal tokens now count toward context and session usage; they were
   dropped in `_generate_plan`.
 - A mid-turn system-prompt rebuild invalidates the provider's prompt cache
@@ -580,8 +611,9 @@ markdown.
 - Four modes remain: `IDLE`, `EXECUTING`, `PLAN`, `FINISHED`. `todo_write`
   works in every `EXECUTING` turn — plain or after approval — renders in
   both frontends, and is absent during `PLAN`.
-- `approve_plan` / `reject_plan`, `PlanProposed`, and the ws approval
-  protocol are unchanged for both frontends.
+- Plan approval uses the generic gate in both frontends:
+  `AgentPaused` with a markdown `content`, answered by `answer_tool`.
+  There is no plan-specific event, session facade, or ws command.
 - `rg "Planner|PlanStep|PlanState|plan_update|PlanStepUpdate|PLAN_PROPOSING|PLAN_WAITING|PLAN_EXECUTING|plan_proposal_prompt|PLAN_RESPONSE_FORMAT|format_for_prompt"`
   over `toddler/` is clean (the `_async_openai.py` edit fixture excepted).
 - Full suite green; the offline demo exercises the new flow end to end.
