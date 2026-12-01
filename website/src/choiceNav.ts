@@ -32,7 +32,7 @@
  * complete selector (a comma never shares a descendant part).  The gate's
  * feedback row is a text input, not a button, and still a row. */
 const ROW_SELECTOR =
-  '.pause-prompt-actions button, .pause-prompt-actions input, .plan-ask-actions button, .question-choices .question-choice, .question-choices .question-other-input'
+  '.pause-prompt-actions button, .pause-prompt-actions input, .question-choices .question-choice, .question-choices .question-other-input'
 
 /** The mark on the row the card would answer with.  Worn by one row at a
  * time, and kept while the focus is elsewhere. */

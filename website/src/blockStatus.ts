@@ -6,9 +6,8 @@
  * A status is read from the block alone, never from console-level busy
  * state: one that consulted `busy` would make the same block mean different
  * things in two tabs, and every kind already carries its own lifecycle flag.
- * The flag differs by kind — assistant blocks carry `closed`, thinking and
- * tool blocks carry `open`, plans carry a `decision`, their step rows, and
- * the `cancelled` marker a cut-short turn leaves.
+ * The flag differs by kind — assistant blocks carry `closed`, and thinking
+ * and tool blocks carry `open`.
  */
 
 import type { Block } from './types'
@@ -43,23 +42,6 @@ export function blockStatus(
       // fold line above says why.
       if (!result) return 'error'
       return result.success ? 'ok' : 'error'
-    }
-    case 'plan': {
-      // The mark reads the *decision*, not the execution: the proposal is
-      // one unit, and it settles the moment the user answers it —
-      // approved (ok) or denied (error).  A plan running under an approval
-      // keeps this ✓ for the rest of the turn; how far the work has got
-      // is the todo trail's reading, printed beside it.
-      //
-      // A cancelled turn overrides that: the plan cannot be answered any
-      // more (the ask is gone) and cannot be resumed (the tool moves with
-      // the turn), so it failed — like the tools that were running beside
-      // it.
-      if (block.cancelled) return 'error'
-      if (block.decision === 'rejected') return 'error'
-      if (block.decision !== null) return 'ok'
-      // No decision in this tab: the dock is asking about it.
-      return 'running'
     }
     case 'error':
       return 'error'

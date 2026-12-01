@@ -110,8 +110,11 @@ nextTick(focusChoice)
         </svg>
       </button>
     </div>
+    <!-- A markdown body is a document too long for the dock; a plan opens
+         in the editor instead.  A plain body — a shell command — is the
+         decision itself and stays here whole. -->
     <pre
-      v-if="paused.prompt.content"
+      v-if="paused.prompt.content && paused.prompt.content_format !== 'markdown'"
       class="pause-prompt-content"
     >{{ paused.prompt.content }}</pre>
     <span v-if="paused.prompt.description" class="pause-prompt-description">

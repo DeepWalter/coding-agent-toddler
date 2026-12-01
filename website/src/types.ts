@@ -51,11 +51,6 @@ export interface ModelSlotInfo {
  *  turn to run in plan mode, mirroring the CLI's `/mode plan`. */
 export type Mode = 'manual' | 'auto' | 'plan'
 
-/** How THIS tab decided a proposed plan.  Same-tab truth: the ack frames for
- *  approve_plan/reject_plan carry no plan id, so decisions can't wait for the
- *  server — they are marked optimistically and undone if the ack refuses. */
-export type PlanDecision = 'manual' | 'auto' | 'rejected'
-
 export interface ConversationInfo {
   id: string | null
   sequence_num: number | null
@@ -121,16 +116,19 @@ export type PromptChoices =
   | { type: 'question'; data: Question[] }
 
 /** What a gated call shows the user — the server's `ToolCallPrompt`
- *  (toddler/tools/base.py), built by the tool that was asked to run.
+ *  (toddler/tools/prompts.py), built by the tool that was asked to run.
  *  `content` is the call's body where it has one (a shell command, whole and
- *  untruncated) and `description` the call's own line about what it does:
- *  the model's description parameter, or the file the call names.
- *  `choices.type` is the pause's discriminant. */
+ *  untruncated; a plan's markdown) and `description` the call's own line
+ *  about what it does: the model's description parameter, or the file the
+ *  call names.  `content_format` says how to read the body: plain text is
+ *  shown verbatim, markdown is rendered.  `choices.type` is the pause's
+ *  discriminant. */
 export interface ToolCallPrompt {
   title: string
   content: string | null
   description: string | null
   choices: PromptChoices
+  content_format: 'plain' | 'markdown'
 }
 
 /** The agent_paused frame as replayed by hello.paused. */
@@ -157,13 +155,6 @@ export interface Question {
   choices: QuestionChoice[]
 }
 
-/** A plan awaiting (or already running under) approval, as replayed by
- * hello.plan — the server snapshots plan_proposed so a reconnecting tab
- * re-renders its plan line and document. */
-export interface PlanSnapshot {
-  plan: Plan
-}
-
 // ---------------------------------------------------------------------------
 // Event payloads
 // ---------------------------------------------------------------------------
@@ -174,13 +165,6 @@ export interface ToolResult {
   error: string | null
   checkpoint_id: string | null
   metadata: Record<string, unknown> | null
-}
-
-export interface Plan {
-  id: string
-  title: string
-  /** The plan document, written as markdown.  Frozen at proposal time. */
-  markdown: string
 }
 
 /** Todo statuses, mirroring the server's TodoStatus vocabulary. */
@@ -213,7 +197,6 @@ export type Frame =
       conversation: ConversationInfo
       busy: boolean
       paused: PausedFrame | null
-      plan: PlanSnapshot | null
       /** The session's current todo list (empty when none).  It is
        *  session-scoped, so a reconnecting tab restores the latest list. */
       todos: TodoItem[]
@@ -274,7 +257,6 @@ export type Frame =
       path_is_file: boolean
       result: ToolResult | null
     }
-  | { type: 'plan_proposed'; plan: Plan }
   | { type: 'todo_update'; todos: TodoItem[] }
   | {
       type: 'agent_paused'
@@ -316,8 +298,6 @@ export type Command =
   | { cmd: 'turn'; input: string; force_plan?: boolean }
   | { cmd: 'cancel' }
   | { cmd: 'answer_tool'; tool_id: string; answers: PromptAnswer[] | null }
-  | { cmd: 'approve_plan'; plan_id: string; mode: 'manual' | 'auto' }
-  | { cmd: 'reject_plan'; plan_id: string; feedback?: string }
   | { cmd: 'set_mode'; mode: Mode }
   | { cmd: 'set_model'; slot: string }
   | { cmd: 'set_effort'; tier: string }
@@ -367,18 +347,6 @@ export type Block =
       path_is_file: boolean
       result: ToolResult | null
       open: boolean
-    }
-  | {
-      id: number
-      kind: 'plan'
-      plan: Plan
-      /** null until this tab decides (hello rebuilds and live proposals both
-       *  start undecided).  The server never replays a decision. */
-      decision: PlanDecision | null
-      /** True once a `turn_cancelled` frame settled this plan's fate: the
-       *  turn carrying it was cut short, so the dock's ask is gone.  Reads
-       *  as failed, like an abandoned tool call. */
-      cancelled: boolean
     }
   | {
       id: number
@@ -552,9 +520,8 @@ export interface RevealRequest extends EditSelection {
  * tab (side-by-side view of one file), a read-only text tab — content the
  * app holds rather than the disk, such as a tool call's command or output —
  * or a read-only markdown document (the same, rendered rather than shown
- * verbatim; an approved plan's display text is the only producer today).
- * Type, not interface, so the `kind` discriminant narrows in
- * template/type checks. */
+ * verbatim; a plan tool card's body is the only producer today).  Type, not
+ * interface, so the `kind` discriminant narrows in template/type checks. */
 export type TabEntry =
   // A file tab's path: relative to the served root, or absolute for a file
   // outside it (an external tab, which the editor opens read-only).

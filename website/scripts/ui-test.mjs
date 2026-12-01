@@ -78,12 +78,13 @@
 //            basename and the hover the whole path the server resolved, and
 //            both survive a reload.  A file left open and active takes the
 //            agent's write in place, without a tab switch
-//  phase 16 — the plan: a proposed plan reads as one title-only line and
-//            opens its display markdown as a rendered, read-only document
-//            in the editor by itself (one tab per plan, never persisted;
-//            the title click lands on that same tab), while each
-//            plan_update call prints the whole step list as a todo block
-//            and the document stays frozen
+//  phase 16 — the plan: `propose_plan` is a visible tool card that reads as
+//            "Plan" beside the plan's title, a link that opens the document
+//            (the proposal auto-opens it in the editor; one tab per card,
+//            never persisted).  The ordinary gate asks without the document.
+//            Approving runs the call and streams the todo trail; denying
+//            and cancelling settle the card, and a reload replays all three
+//            from the transcript
 //  phase 17 — the gate's card: a title every call is asked about, the call's
 //            own content where it has any — a shell command, whole — and the
 //            model's line about the call under it.  The content is boxed and
@@ -2979,14 +2980,14 @@ function checkFileCards(cards) {
   if (!okRefreshed) fails++
 }
 
-// --- Phase 16: the plan line, its document and the todo trail ---
+// --- Phase 16: the plan tool card and its ordinary gate ---
 
-// A proposed plan reads as the title-only line a file call does — "Plan"
-// beside the plan's title — and opens its display markdown as a rendered,
-// read-only document in the editor on arrival; the title stays the way back
-// to that tab.  The document is frozen: each plan_update call prints the
-// whole step list as a todo block beside it, so the console keeps the trail
-// while the plan it describes never changes.
+// `propose_plan` is a visible tool call, but the document is too long for
+// the console: the card reads as its title, the proposal opens the document
+// in the editor, and the shared gate asks without it.  Approving runs the
+// call and streams the todo trail; denying and cancelling settle the card
+// like any other call.  Because the call is visible, a reload replays the
+// title and its document from the transcript.
 const PLAN_TITLE = 'Split the search root out of the tool'
 const PLAN_STEP_DESCRIPTIONS = [
   'Read search.py and find the resolver',
@@ -2996,72 +2997,68 @@ const PLAN_STEP_DESCRIPTIONS = [
  *  item, one per line, in plan order. */
 const planTodo = (marks) =>
   marks.map((mark, i) => `${mark}|${PLAN_STEP_DESCRIPTIONS[i]}`).join('\n')
+const planRow = '.stream-row[data-kind="tool"][data-tool="propose_plan"]'
 {
   const tabsBeforePlan = await page.locator('.editor-tab').count()
   await page.fill('textarea.input-bar-textarea', 'plan the refactor')
   await page.click('button:has-text("Send")')
-  await page.waitForSelector('.stream-row[data-kind="plan"]', { timeout: 8000 })
+  await page.waitForSelector(planRow, { timeout: 8000 })
+  await page.waitForSelector('.pause-prompt', { timeout: 8000 })
   await page.waitForTimeout(250)
 
-  // P16a: the line is the whole console reading — name, clickable title, no
-  // box, no steps, no inline decision buttons.
-  const line = await page.$eval('.stream-row[data-kind="plan"]', (el) => {
+  // P16a: the console keeps the plan as a title-only card — "Plan" beside
+  // the plan's title, the title a clickable link — never the document
+  // itself.  The approval ack is not drawn as an OUT row, so there is no
+  // box at all.
+  const card = await page.$eval(planRow, (el) => {
     const link = el.querySelector('.tool-call-path')
     return {
       name: el.querySelector('.tool-call-name')?.textContent.trim() ?? null,
       link: link?.textContent.trim() ?? null,
       tag: link?.tagName ?? null,
+      desc: el.querySelector('.tool-call-desc')?.textContent.trim() ?? null,
       boxes: el.querySelectorAll('.tool-card').length,
-      // The row is one heading line and nothing else — name + title, no
-      // step list, no box, no inline decision buttons.
-      headings: el.querySelectorAll('.tool-call-heading').length,
-      parts: el.querySelector('.tool-call-heading')?.children.length ?? 0,
-      buttons: el.querySelectorAll('.btn').length,
+      rows: el.querySelectorAll('.tool-card-row').length,
+      mark: el.querySelector('.status-mark')?.className ?? '',
+      spinner: !!el.querySelector('.status-mark .spinner'),
     }
   })
-  const okLine =
-    line.name === 'Plan' &&
-    line.link === PLAN_TITLE &&
-    line.tag === 'BUTTON' &&
-    line.boxes === 0 &&
-    line.headings === 1 &&
-    line.parts === 2 &&
-    line.buttons === 0
-  console.log(`phase16 a plan proposal is one line ${JSON.stringify(line)} ${okLine ? 'PASS' : 'FAIL'}`)
-  if (!okLine) fails++
+  const okCard =
+    card.name === 'Plan' &&
+    card.link === PLAN_TITLE &&
+    card.tag === 'BUTTON' &&
+    card.desc === null &&
+    card.boxes === 0 &&
+    card.rows === 0 &&
+    card.mark.includes('running') &&
+    card.spinner
+  console.log(`phase16 the plan reads as a title-only card ${JSON.stringify(card)} ${okCard ? 'PASS' : 'FAIL'}`)
+  if (!okCard) fails++
 
-  // The gutter mark centers on the title line, the way a tool call's does —
-  // the plan row has no card box under it, so the mark takes the heading's
-  // own inset rather than the old card's border + padding.
-  const mark = await page.$eval('.stream-row[data-kind="plan"]', (row) => {
-    const rect = (el) => el.getBoundingClientRect()
-    const m = rect(row.querySelector('.status-mark'))
-    const t = rect(row.querySelector('.tool-call-heading'))
-    return { markMid: m.top + m.height / 2, titleMid: t.top + t.height / 2 }
-  })
-  const okMark = Math.abs(mark.markMid - mark.titleMid) <= 3
-  console.log(`phase16 the gutter mark centers on the plan title ${JSON.stringify(mark)} ${okMark ? 'PASS' : 'FAIL'}`)
-  if (!okMark) fails++
-
-  // Awaiting the decision, the proposal's own mark is the live one: a
-  // spinner, not a reading of the steps (nothing has run yet).
-  const pending = await page.$eval('.stream-row[data-kind="plan"] .status-mark', (el) => ({
-    cls: el.className,
-    spinner: !!el.querySelector('.spinner'),
-    glyph: el.textContent.trim(),
+  // P16b: the gate is the ordinary single-choice card — the title and its
+  // caption, without the document (too long for the dock; it is open in the
+  // editor) — and the three shared rows.
+  const gate = await page.$eval('.pause-prompt', (el) => ({
+    title: el.querySelector('.pause-prompt-title')?.textContent.trim() ?? null,
+    desc: el.querySelector('.pause-prompt-description')?.textContent.trim() ?? null,
+    content: !!el.querySelector('.pause-prompt-content'),
+    levels: [...el.querySelectorAll('.pause-prompt-actions [data-level]')]
+      .map((row) => row.dataset.level),
+    buttons: [...el.querySelectorAll('.pause-prompt-actions button')]
+      .map((b) => b.textContent.trim()),
   }))
-  const okPending = pending.cls.includes('running') && pending.spinner && !pending.glyph
-  console.log(`phase16 an unanswered plan spins ${JSON.stringify(pending)} ${okPending ? 'PASS' : 'FAIL'}`)
-  if (!okPending) fails++
+  const okGate =
+    gate.title === 'Approve this plan?' &&
+    gate.desc === PLAN_TITLE &&
+    !gate.content &&
+    gate.levels.join() === 'approve,deny,feedback' &&
+    gate.buttons.join() === 'Approve,Deny'
+  console.log(`phase16 the gate asks without the document ${JSON.stringify(gate)} ${okGate ? 'PASS' : 'FAIL'}`)
+  if (!okGate) fails++
 
-  const ask = await page.$eval('.plan-ask', (el) => el.textContent ?? '').catch(() => '')
-  const okAsk = ask.includes(PLAN_TITLE) && ask.includes('Approve')
-  console.log(`phase16 the dock still asks for the decision ${JSON.stringify(ask.slice(0, 60))} ${okAsk ? 'PASS' : 'FAIL'}`)
-  if (!okAsk) fails++
-
-  // P16b: the proposal opens the plan itself — a rendered document, one
-  // tab, active, without waiting for a click: the decision bar is up, and
-  // the plan is the thing to read while it waits.
+  // P16c: the proposal opens the plan in the editor by itself — the console
+  // keeps only the card — and the card's title is the way back to that same
+  // tab, never a copy.
   await page.waitForSelector('.editor-doc', { timeout: 8000 })
   const doc = await page.evaluate(() => {
     const el = document.querySelector('.editor-doc')
@@ -3080,8 +3077,6 @@ const planTodo = (marks) =>
   })
   const okDoc =
     doc.h2 === `Plan: ${PLAN_TITLE}` &&
-    // startsWith, not equality: format_for_display appends each step's
-    // files_affected in brackets, which the renderer keeps.
     doc.steps[0].startsWith(PLAN_STEP_DESCRIPTIONS[0]) &&
     doc.steps[1].startsWith(PLAN_STEP_DESCRIPTIONS[1]) &&
     doc.rationale &&
@@ -3092,25 +3087,28 @@ const planTodo = (marks) =>
     doc.tabs === tabsBeforePlan + 1 &&
     doc.active === PLAN_TITLE &&
     !doc.raw // rendered, not the source
-  console.log(`phase16 the proposal opens the plan as a rendered document ${JSON.stringify(doc)} ${okDoc ? 'PASS' : 'FAIL'}`)
+  console.log(`phase16 the card opens the plan as a rendered document ${JSON.stringify(doc)} ${okDoc ? 'PASS' : 'FAIL'}`)
   if (!okDoc) fails++
 
-  // P16c: the tab is one per plan — the title click lands on the tab the
-  // proposal already opened, never a copy.
-  await page.click('.stream-row[data-kind="plan"] .tool-call-path')
+  await page.click(`${planRow} .tool-call-path`)
   await page.waitForTimeout(250)
   const tabsAgain = await page.locator('.editor-tab').count()
   const okTabs = tabsAgain === tabsBeforePlan + 1
-  console.log(`phase16 the title click reuses the tab it opened ${JSON.stringify({ tabsBeforePlan, tabsAgain })} ${okTabs ? 'PASS' : 'FAIL'}`)
+  console.log(`phase16 the title reuses the tab it opened ${JSON.stringify({ tabsBeforePlan, tabsAgain })} ${okTabs ? 'PASS' : 'FAIL'}`)
   if (!okTabs) fails++
 
-  // P16d: approving settles the proposal's own mark at once — the decision
-  // is what that mark reads, not the execution — and the beats stream
-  // beside it: a checklist at each step's start, then one for the finished
-  // plan, while the document stays as proposed.
+  // P16d: approving runs the call — the card settles ✓ at once — and the
+  // beats stream the checklist beside it: one at each step's start, then
+  // one for the finished plan, while the document stays as proposed.
   const frozen = await page.$eval('.editor-doc', (el) => el.textContent)
-  await page.click('.plan-ask .btn.primary')
-  const decided = await page.$eval('.stream-row[data-kind="plan"] .status-mark', (el) => ({
+  await page.click('.pause-prompt-actions [data-level="approve"]')
+  await page.waitForFunction(
+    (sel) => document.querySelector(sel)
+      ?.querySelector('.status-mark')?.classList.contains('ok'),
+    planRow,
+    { timeout: 8000 },
+  )
+  const decided = await page.$eval(`${planRow} .status-mark`, (el) => ({
     cls: el.className,
     glyph: el.textContent.trim(),
     spinner: !!el.querySelector('.spinner'),
@@ -3167,10 +3165,10 @@ const planTodo = (marks) =>
   // keeps the indent, so the checklist lines up with the prose above.
   const todoRow = await page.$eval('.stream-row[data-kind="todo"]', (row) => {
     const list = row.querySelector('.todo-list').getBoundingClientRect()
-    // A marked output row to measure the indent against — the plan line
+    // A marked output row to measure the indent against — the plan card
     // above sits at the same gutter.
     const heading = document
-      .querySelector('.stream-row[data-kind="plan"] .tool-call-heading')
+      .querySelector('.stream-row[data-kind="tool"][data-tool="propose_plan"] .tool-call-heading')
       .getBoundingClientRect()
     return {
       marks: row.querySelectorAll(':scope > .status-mark').length,
@@ -3190,26 +3188,23 @@ const planTodo = (marks) =>
   // A document tab holds frame content, never a disk copy — it must not
   // come back from the tab store.
   const stored = await page.evaluate(() => localStorage.getItem('tod.tabs') ?? '')
-  const okStored = !stored.includes('plan:')
+  const okStored = !stored.includes(PLAN_TITLE)
   console.log(`phase16 a document tab never persists ${JSON.stringify(stored)} ${okStored ? 'PASS' : 'FAIL'}`)
   if (!okStored) fails++
 
-  // P16e: denying settles the mark the other way — ✗ — and the approved
-  // plan's own ✓ stays its row's reading.
+  // P16e: denying from the gate settles the second card ✗; the approved
+  // card keeps its ✓.
   await page.fill('textarea.input-bar-textarea', 'plan the refactor again')
   await page.click('button:has-text("Send")')
   await page.waitForFunction(
-    () => document.querySelectorAll('.stream-row[data-kind="plan"]').length >= 2,
+    (sel) => document.querySelectorAll(sel).length >= 2,
+    planRow,
     { timeout: 8000 },
   )
-  await page.waitForTimeout(250)
-  // Deny opens the feedback box; submitting it (empty = a plain reject) is
-  // the decision itself.
-  await page.click('.plan-ask .btn.danger')
-  await page.waitForSelector('.plan-ask-feedback', { timeout: 4000 })
-  await page.click('.plan-ask-feedback .btn.danger')
-  await page.waitForTimeout(250)
-  const marks = await page.$$eval('.stream-row[data-kind="plan"] .status-mark', (els) =>
+  await page.waitForSelector('.pause-prompt', { timeout: 8000 })
+  await page.click('.pause-prompt-actions [data-level="deny"]')
+  await page.waitForTimeout(300)
+  const marks = await page.$$eval(`${planRow} .status-mark`, (els) =>
     els.map((el) => ({ cls: el.className, glyph: el.textContent.trim() })),
   )
   const okDenied =
@@ -3221,21 +3216,23 @@ const planTodo = (marks) =>
   console.log(`phase16 denying settles the mark as failed ${JSON.stringify(marks)} ${okDenied ? 'PASS' : 'FAIL'}`)
   if (!okDenied) fails++
 
-  // P16f: a cancelled turn settles the plan it was carrying as failed, the
-  // way it settles an abandoned tool call — the ask is gone, and the plan
-  // cannot be resumed — while the plans answered earlier keep their own
-  // readings.
+  // P16f: cancelling a turn while the plan waits settles its card as failed
+  // — the ask is gone and the call never ran — while the earlier cards keep
+  // their own readings.
   await page.fill('textarea.input-bar-textarea', 'plan one more time')
   await page.click('button:has-text("Send")')
   await page.waitForFunction(
-    () => document.querySelectorAll('.stream-row[data-kind="plan"]').length >= 3,
+    (sel) => document.querySelectorAll(sel).length >= 3,
+    planRow,
     { timeout: 8000 },
   )
-  await page.click('.plan-ask .btn.primary')
-  await page.click('button:has-text("Cancel")')
+  await page.waitForSelector('.pause-prompt', { timeout: 8000 })
+  // While a gate is up the input bar (and its Cancel) is not mounted: the
+  // card's own ✕ is the turn's cancel control.
+  await page.click('.pause-prompt .ask-close')
   await page.waitForTimeout(400)
   const cancelled = await page.$$eval(
-    '.stream-row[data-kind="plan"] .status-mark',
+    `${planRow} .status-mark`,
     (els) => els.map((el) => ({ cls: el.className, glyph: el.textContent.trim() })),
   )
   const okCancelledPlan =
@@ -3245,6 +3242,42 @@ const planTodo = (marks) =>
     cancelled.every((m) => !m.cls.includes('running'))
   console.log(`phase16 cancelling settles the plan as failed ${JSON.stringify(cancelled)} ${okCancelledPlan ? 'PASS' : 'FAIL'}`)
   if (!okCancelledPlan) fails++
+
+  // P16g: the plan is a visible call, so a reload replays the cards from the
+  // transcript — the approved, the denied, and the cancelled one the repair
+  // answered — each with a clickable title.  The ack-only success adds no
+  // OUT row; both failures do.
+  await page.reload()
+  await page.waitForSelector('textarea.input-bar-textarea', { timeout: 8000 })
+  await page.waitForTimeout(500)
+  const replayed = await page.$$eval(planRow, (els) => els.map((el) => {
+    const link = el.querySelector('.tool-call-path')
+    return {
+      link: link?.textContent.trim() ?? null,
+      tag: link?.tagName ?? null,
+      rows: el.querySelectorAll('.tool-card-row').length,
+    }
+  }))
+  const okReplayed =
+    replayed.length === 3 &&
+    replayed.every((card) =>
+      card.link === PLAN_TITLE && card.tag === 'BUTTON') &&
+    replayed[0].rows === 0 &&
+    replayed[1].rows >= 1 &&
+    replayed[2].rows >= 1
+  console.log(`phase16 a reload replays the plan cards ${JSON.stringify(replayed)} ${okReplayed ? 'PASS' : 'FAIL'}`)
+  if (!okReplayed) fails++
+
+  // The replayed card still carries the document: its title opens it.
+  await page.click(`${planRow} .tool-call-path`)
+  await page.waitForSelector('.editor-doc', { timeout: 8000 })
+  const replayedDoc = await page.$eval(
+    '.editor-doc',
+    (el) => el.querySelector('h2')?.textContent.trim() ?? null,
+  )
+  const okReplayedDoc = replayedDoc === `Plan: ${PLAN_TITLE}`
+  console.log(`phase16 a replayed title opens its document ${JSON.stringify(replayedDoc)} ${okReplayedDoc ? 'PASS' : 'FAIL'}`)
+  if (!okReplayedDoc) fails++
 }
 
 

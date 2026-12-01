@@ -189,13 +189,10 @@ const SCRIPT_COMMAND = [
 ].join('\n')
 const SCRIPT_DESCRIPTION = 'count the lines of the gate and its neighbours'
 
-// The plan fixture: a `plan` turn proposes two steps and holds for the
-// decision; approving streams one plan_step_update per beat — the trail the
-// todo blocks print.  `markdown` is the server's
-// Plan.format_for_display() output; the mock spells the shape out rather
-// than sharing a formatter with Python, and the harness only checks that
-// the document renders it.
-const PLAN_ID = 'plan-mock-1'
+// The plan fixture: a `plan` turn calls `propose_plan` and holds at the
+// ordinary tool gate; approving streams the execution beats as `todo_update`
+// frames.  The call is a visible tool card, so the mock also records it in
+// the transcript — a reload replays the plan document.
 const PLAN_TITLE = 'Split the search root out of the tool'
 const PLAN_SUMMARY = 'Move the resolver out of search.py so both tools share it.'
 const PLAN_RATIONALE = 'Reading before moving keeps the diff small.'
@@ -231,19 +228,17 @@ const PLAN_MARKDOWN = [
   '',
   'Estimated files touched: 2',
 ].join('\n')
-const PLAN_FRAME = {
-  id: PLAN_ID,
-  title: PLAN_TITLE,
-  summary: PLAN_SUMMARY,
-  steps: PLAN_STEPS,
-  rationale: PLAN_RATIONALE,
-  risks: PLAN_RISKS,
-  estimated_files_touched: 2,
-  markdown: PLAN_MARKDOWN,
+// The gate every plan asks with — the tool declares no rows of its own.
+const PLAN_CHOICES = {
+  type: 'single',
+  data: [
+    { title: 'Approve', level: 'approve' },
+    { title: 'Deny', level: 'deny' },
+    { title: 'Tell Toddler what to do instead', level: 'feedback' },
+  ],
 }
-// The real server mints a fresh plan id per proposal; the mock counts, so a
-// second proposal (after a rejection) is its own plan — a new doc tab, its
-// own decision.
+// The model's call id is the plan's whole identity; the mock counts so a
+// second proposal is its own card and its own pause.
 let planSeq = 0
 
 // The ask_user pause: three questions, so the tab strip and the "next
@@ -313,6 +308,11 @@ const GATE_CHOICES = {
 // Held while the card waits, so a reload's hello restores it.  Cleared by
 // answer_tool and by cancel.
 let pendingAsk = null
+// A plan's pause is an ordinary tool gate: the same pending snapshot, a
+// different call.  The input is kept so the end frame can answer the same
+// tool id, and the harness can reload mid-decision.
+let pendingPlan = null
+let pendingPlanInput = null
 // The file turn's last call — the outside read — holds at a gate, so a test
 // can watch the card name the file, and wear the external marker, before
 // the call is allowed to run.  The pending call waits here for the
@@ -331,15 +331,6 @@ let pendingFileCall = null
 // The shell gate's call, kept for the same reason: approve/deny finishes
 // whichever command the turn held, the plain one or the script.
 let pendingShellCall = { description: 'list the files', command: 'ls -la' }
-// One beat per plan_update call: the prose that call carried, then the whole
-// step list as it stood afterwards.
-const PLAN_BEATS = [
-  ['reading the resolver\n', ['in_progress', 'pending']],
-  ['resolver found — moving it out\n', ['completed', 'pending']],
-  ['writing the new module\n', ['completed', 'in_progress']],
-  ['done\n', ['completed', 'completed']],
-]
-
 const TYPES = {
   '.html': 'text/html',
   '.js': 'text/javascript',
@@ -685,9 +676,9 @@ function helloFrame() {
     type: 'hello',
     session,
     conversation,
-    busy: Boolean(pendingAsk),
-    paused: pendingAsk,
-    plan: null,
+    busy: Boolean(pendingAsk || pendingPlan),
+    paused: pendingAsk ?? pendingPlan,
+    todos: [],
     messages: [...transcript],
   }
 }
@@ -828,6 +819,8 @@ wss.on('connection', (ws) => {
             transcript = []
           }
           pendingAsk = null
+          pendingPlan = null
+          pendingPlanInput = null
           broadcast(helloFrame())
           broadcast({
             type: 'notice',
@@ -899,9 +892,8 @@ wss.on('connection', (ws) => {
         // A "sedit" turn changes mock-b through a shell call instead of a
         // file tool, so only the editor's turn-end sweep can refresh it.
         const sedit = msg.input.startsWith('sedit')
-        // A "plan" turn proposes a two-step plan and holds for the
-        // decision, the way a tool gate does — the approve_plan command
-        // below streams the execution beats.
+        // A "plan" turn calls propose_plan and holds at the ordinary tool
+        // gate — the answer_tool handler below streams the execution beats.
         const planTurn = msg.input.startsWith('plan')
         // An "ask" turn opens the tabbed ask_user card and holds for the
         // answer — the real loop's ordinary agent_paused prompt, carrying
@@ -936,12 +928,35 @@ wss.on('connection', (ws) => {
           break // holds for answer_tool, like the tool gate
         }
         if (planTurn) {
+          const planId = `plan-mock-${++planSeq}`
+          const input = { title: PLAN_TITLE, plan_markdown: PLAN_MARKDOWN }
           send({ type: 'content_delta', text_delta: 'putting a plan together\n' })
+          useStart(planId, 'propose_plan')
           send({
-            type: 'plan_proposed',
-            plan: { ...PLAN_FRAME, id: `plan-mock-${++planSeq}` },
+            type: 'tool_call_start',
+            tool_id: planId,
+            tool_name: 'propose_plan',
+            input,
+            path: null,
+            path_abs: null,
+            path_named: null,
+            path_symlink: false,
+            path_is_file: false,
           })
-          break // holds for the decision, like the tool gate
+          pendingPlanInput = input
+          pendingPlan = {
+            type: 'agent_paused',
+            tool_id: planId,
+            prompt: {
+              title: 'Approve this plan?',
+              content: PLAN_MARKDOWN,
+              description: PLAN_TITLE,
+              choices: PLAN_CHOICES,
+              content_format: 'markdown',
+            },
+          }
+          send(pendingPlan)
+          break // holds for answer_tool, like any tool gate
         }
         if (fail) {
           send({ type: 'content_delta', text_delta: 'running the failing call\n' })
@@ -1551,6 +1566,109 @@ wss.on('connection', (ws) => {
           break
         }
 
+        if (pendingPlan) {
+          const rows = pendingPlan.prompt.choices.data
+          const picked = answers && answers.length === 1 ? answers[0] : null
+          const row = picked
+            && Number.isInteger(picked.choice)
+            && picked.choice >= 0
+            && picked.choice < rows.length
+            && (picked.content == null || typeof picked.content === 'string')
+            ? rows[picked.choice]
+            : null
+          if (!row || msg.tool_id !== pendingPlan.tool_id) {
+            send({ type: 'ack', cmd: 'answer_tool', accepted: false })
+            break
+          }
+          const input = pendingPlanInput
+          const toolId = pendingPlan.tool_id
+          pendingPlan = null
+          pendingPlanInput = null
+          send({ type: 'ack', cmd: 'answer_tool', accepted: true })
+          const approved = row.level === 'approve'
+          const feedback = (picked.content ?? '').trim()
+          const result = approved
+            ? {
+                success: true,
+                output: `The user approved this plan: ${PLAN_TITLE}. Execute it now, in order.`,
+                error: null,
+                checkpoint_id: null,
+                metadata: null,
+              }
+            : {
+                success: false,
+                output: null,
+                error: row.level === 'feedback'
+                  ? 'The user did not approve this call; it was not executed. '
+                    + `They asked you to change it: ${feedback}`
+                  : 'User denied permission to execute this tool.',
+                checkpoint_id: null,
+                metadata: null,
+              }
+          send({
+            type: 'tool_call_end',
+            tool_id: toolId,
+            tool_name: 'propose_plan',
+            input,
+            path: null,
+            path_abs: null,
+            path_named: null,
+            path_symlink: false,
+            path_is_file: false,
+            result,
+          })
+          transcript.push({
+            role: 'tool',
+            tool_id: toolId,
+            tool_name: 'propose_plan',
+            input,
+            path: null,
+            path_abs: null,
+            path_named: null,
+            path_symlink: false,
+            path_is_file: false,
+            result,
+          })
+          if (approved) {
+            const beats = [
+              {
+                text: 'step 1: reading search.py\n',
+                todos: [
+                  { content: PLAN_STEPS[0].description, status: 'in_progress' },
+                  { content: PLAN_STEPS[1].description, status: 'pending' },
+                ],
+              },
+              {
+                text: 'step 1 done; step 2: moving it\n',
+                todos: [
+                  { content: PLAN_STEPS[0].description, status: 'completed' },
+                  { content: PLAN_STEPS[1].description, status: 'in_progress' },
+                ],
+              },
+              {
+                text: 'both steps done\n',
+                todos: [
+                  { content: PLAN_STEPS[0].description, status: 'completed' },
+                  { content: PLAN_STEPS[1].description, status: 'completed' },
+                ],
+              },
+            ]
+            for (const beat of beats) {
+              send({ type: 'content_delta', text_delta: beat.text })
+              send({ type: 'todo_update', todos: beat.todos })
+              await new Promise((resolve) => setTimeout(resolve, 120))
+            }
+          }
+          send({
+            type: 'agent_finished',
+            reason: approved ? 'completed' : 'Plan rejected by user.',
+            usage: null,
+            stopped: !approved,
+          })
+          send({ type: 'state', busy: false })
+          break
+        }
+
         // A tool gate: exactly one answer, naming one of the gate's rows.
         const picked = answers && answers.length === 1 ? answers[0] : null
         const row = picked
@@ -1626,28 +1744,33 @@ wss.on('connection', (ws) => {
         send({ type: 'state', busy: false })
         break
       }
-      case 'approve_plan': {
-        send({ type: 'ack', cmd: 'approve_plan', accepted: true })
-        for (const [text, statuses] of PLAN_BEATS) {
-          send({ type: 'content_delta', text_delta: text })
-          send({
-            type: 'plan_step_update',
-            steps: PLAN_STEPS.map((step, i) => [step.id, step.description, statuses[i]]),
-          })
-          await new Promise((resolve) => setTimeout(resolve, 120))
-        }
-        send({ type: 'agent_finished', reason: 'completed', usage: null })
-        send({ type: 'state', busy: false })
-        break
-      }
-      case 'reject_plan':
-        send({ type: 'ack', cmd: 'reject_plan', accepted: true })
-        send({ type: 'agent_finished', reason: 'completed', usage: null })
-        send({ type: 'state', busy: false })
-        break
       case 'cancel':
         send({ type: 'ack', cmd: 'cancel', accepted: true })
+        // The real repair answers a dangling call with a cancelled result
+        // before the turn ends, and persists it; the replay carries that.
+        if (pendingPlan && pendingPlanInput) {
+          transcript.push({
+            role: 'tool',
+            tool_id: pendingPlan.tool_id,
+            tool_name: 'propose_plan',
+            input: pendingPlanInput,
+            path: null,
+            path_abs: null,
+            path_named: null,
+            path_symlink: false,
+            path_is_file: false,
+            result: {
+              success: false,
+              output: null,
+              error: 'The user cancelled this tool call. It was not executed.',
+              checkpoint_id: null,
+              metadata: null,
+            },
+          })
+        }
         pendingAsk = null
+        pendingPlan = null
+        pendingPlanInput = null
         send({ type: 'turn_cancelled' })
         // Mirrors the real contract: cancel_turn() persists the repair
         // marker, then the runner's finally broadcasts busy:false.

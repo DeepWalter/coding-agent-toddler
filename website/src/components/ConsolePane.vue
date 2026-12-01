@@ -5,7 +5,6 @@ import { renderMarkdown } from '../markdown'
 import { blockStatus } from '../blockStatus'
 import ConsolePaneTopFloat from './ConsolePaneTopFloat.vue'
 import ConsolePaneMessageBubble from './ConsolePaneMessageBubble.vue'
-import ConsolePanePlanLine from './ConsolePanePlanLine.vue'
 import ConsolePaneToolCard from './ConsolePaneToolCard.vue'
 import ConsolePaneStatusMark from './ConsolePaneStatusMark.vue'
 import ConsolePaneThinkingBlock from './ConsolePaneThinkingBlock.vue'
@@ -13,8 +12,8 @@ import ConsolePaneTodoBlock from './ConsolePaneTodoBlock.vue'
 
 const props = defineProps<{
   blocks: Block[]
-  /** True while the console dock floats an ask (tool gate or plan decision)
-   *  over the input bar. */
+  /** True while the console dock floats an ask (a tool gate, which includes
+   *  a plan's approval) over the input bar. */
   askVisible: boolean
 }>()
 const emit = defineEmits<{
@@ -178,10 +177,9 @@ watch(() => props.blocks, async () => {
   scrollToBottom()
 })
 
-// When an ask (tool gate / plan decision) pops into the dock, jump the
-// console to the bottom: the content it asks about (the gated tool call,
-// the proposed plan) ends up above the card — even if the user had scrolled
-// up.  The dock publishes its height as --bar-h on the pane only after
+// When an ask (a tool gate, a plan's approval) pops into the dock, jump
+// the console to the bottom: the content it asks about (the gated call, the
+// plan's card) ends up above the card — even if the user had scrolled up.  The dock publishes its height as --bar-h on the pane only after
 // layout (ResizeObserver), and each change grows this scroller's bottom
 // padding — so keep re-pinning until the bottom stops moving (two steady
 // frames), not a fixed count: a card taller than the bar it replaced can
@@ -353,15 +351,8 @@ function rowStatus(block: Block) {
         v-else-if="block.kind === 'tool'"
         :block="block"
         @open-text="(tab) => emit('open-text', tab)"
-        @open-file="(path, select) => emit('open-file', path, select)"
-      />
-      <!-- A proposed plan is one line — its title opens the plan document
-           in the editor.  The decision lives in the dock's ask; the step
-           trail arrives as todo blocks below. -->
-      <ConsolePanePlanLine
-        v-else-if="block.kind === 'plan'"
-        :block="block"
         @open-doc="(tab) => emit('open-doc', tab)"
+        @open-file="(path, select) => emit('open-file', path, select)"
       />
       <div v-else-if="block.kind === 'error'" class="stream-line error">
         ⛔ {{ block.message }}
@@ -371,8 +362,8 @@ function rowStatus(block: Block) {
       <div v-else-if="block.kind === 'fold'" class="stream-line fold">
         ~~~{{ block.text }}~~~
       </div>
-      <!-- Each plan_update prints the whole step list: the trail a reader
-           watches the plan advance along, with the statuses boxed. -->
+      <!-- Each todo update prints the whole list: the trail a reader
+           watches the work advance along, with the statuses boxed. -->
       <ConsolePaneTodoBlock
         v-else-if="block.kind === 'todo'"
         :block="block"

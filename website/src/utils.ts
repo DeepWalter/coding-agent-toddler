@@ -4,7 +4,7 @@
  * streamed reasoning with.
  */
 
-import type { Plan, TabEntry } from './types'
+import type { TabEntry } from './types'
 
 /** Last path segment; '' for '' (`pop` never returns null for any string). */
 export function basename(path: string): string {
@@ -51,17 +51,4 @@ export function tabKey(tab: TabEntry): string {
   if (tab.kind === 'diff') return `d:${tab.staged ? 's' : 'u'}:${tab.path}`
   if (tab.kind === 'markdown') return `md:${tab.id}`
   return `t:${tab.id}`
-}
-
-/** The editor tab a plan opens as: one per plan id, holding the server's
- *  pre-rendered display markdown.  Both producers go through here — the
- *  console line's title click and the auto-open on proposal — so the two
- *  can never name the same plan differently. */
-export function planDocTab(plan: Plan): Extract<TabEntry, { kind: 'markdown' }> {
-  return {
-    kind: 'markdown',
-    id: `plan:${plan.id}`,
-    title: plan.title,
-    content: plan.markdown,
-  }
 }

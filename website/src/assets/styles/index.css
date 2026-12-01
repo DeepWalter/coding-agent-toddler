@@ -6,7 +6,7 @@
    source order decides which wins — moving them will silently change the UI:
 
      shared/ask-cards.css         AFTER shared/buttons.css
-       the tool-gate and plan-ask rows override `.btn`'s background and color
+       the tool-gate rows override `.btn`'s background and color
      components/source-control.css  AFTER shared/buttons.css
        `.sc-commit-btn` overrides `.btn`'s `align-self`
 
@@ -43,7 +43,6 @@
 @import './components/console-dock.css';
 @import './components/console-dock-pause-prompt.css';
 @import './components/console-dock-question.css';
-@import './components/console-dock-plan-ask.css';
 @import './components/console-dock-input-bar.css';
 @import './components/console-dock-input-bar-model-picker.css';
 

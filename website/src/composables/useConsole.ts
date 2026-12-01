@@ -5,7 +5,6 @@ import type {
   ConsoleState,
   Frame,
   Mode,
-  PlanDecision,
   PromptAnswer,
 } from '../types'
 
@@ -27,7 +26,6 @@ export type ConsoleAction =
   | { type: 'local_mode'; mode: Mode }
   | { type: 'local_effort'; tier: string }
   | { type: 'local_title'; title: string }
-  | { type: 'local_plan_decision'; planId: number; decision: PlanDecision | null }
 
 export function initialState(): ConsoleState {
   return {
@@ -113,17 +111,6 @@ function closeOpenTools(s: ConsoleState): void {
   }
 }
 
-/** Settle the plan a cancelled turn was carrying.  Only the last plan
- *  block is touched — earlier ones were answered. */
-function cancelPlan(s: ConsoleState): void {
-  for (let i = s.blocks.length - 1; i >= 0; i--) {
-    const b = s.blocks[i]
-    if (b.kind !== 'plan') continue
-    b.cancelled = true
-    return
-  }
-}
-
 /** Human labels for replayed synthetic markers (see ReplayMessage.fold).
  *  Must stay byte-identical with the live pushes (turn_cancelled below) so
  *  a reload renders the same fold line. */
@@ -194,18 +181,6 @@ function apply(s: ConsoleState, action: ConsoleAction): void {
         if (msg.content) {
           push(s, { kind: 'assistant', content: msg.content, closed: true })
         }
-      }
-      // A plan proposed mid-turn is snapshotted server-side; re-render
-      // the card so a reconnecting or new tab can still see and approve
-      // it.  Same busy gate as paused — the snapshot can outlive the turn
-      // by a race.
-      if (action.busy && action.plan) {
-        push(s, {
-          kind: 'plan',
-          plan: action.plan.plan,
-          decision: null,
-          cancelled: false,
-        })
       }
       // One progress checklist from the latest snapshot: a reconnecting
       // tab sees the current state, not the trail (the per-update blocks
@@ -325,19 +300,6 @@ function apply(s: ConsoleState, action: ConsoleAction): void {
       if (s.paused && s.paused.tool_id === action.tool_id) s.paused = null
       break
     }
-    case 'plan_proposed':
-      // The card interrupts the stream exactly as an execution event does —
-      // and this one holds for as long as the user takes to decide, so the
-      // prose that set the plan up must not still read as streaming.
-      closeThinking(s)
-      closeAssistant(s)
-      push(s, {
-        kind: 'plan',
-        plan: action.plan,
-        decision: null,
-        cancelled: false,
-      })
-      break
     case 'todo_update': {
       // The todo_write call that produced this frame is hidden on the
       // wire — no tool_call_start reaches a badge — so this is the only
@@ -359,23 +321,12 @@ function apply(s: ConsoleState, action: ConsoleAction): void {
       }
       break
     }
-    case 'local_plan_decision': {
-      // Optimistic, same-tab mark of a plan decision — acks carry no plan id,
-      // so the shared state can't learn the outcome from the server.
-      for (let i = s.blocks.length - 1; i >= 0; i--) {
-        const b = s.blocks[i]
-        if (b.kind === 'plan' && b.id === action.planId) {
-          b.decision = action.decision
-          break
-        }
-      }
-      break
-    }
     case 'agent_paused':
       // Both pause shapes arrive here — a single-choice gate and an
-      // ask-user question set — told apart by `prompt.choices.type`.  The
-      // pause holds the turn the way a tool call does, so the prose that
-      // set it up must stop reading as still streaming.
+      // ask-user question set — told apart by `prompt.choices.type`.  A
+      // plan's approval is the single-choice shape with a markdown body.
+      // The pause holds the turn the way a tool call does, so the prose
+      // that set it up must stop reading as still streaming.
       closeThinking(s)
       closeAssistant(s)
       s.paused = {
@@ -434,33 +385,16 @@ function apply(s: ConsoleState, action: ConsoleAction): void {
       closeThinking(s)
       closeAssistant(s)
       closeOpenTools(s)
-      cancelPlan(s)
       s.paused = null
       push(s, { kind: 'fold', text: FOLD_LABELS.cancelled })
       break
-    case 'ack': {
-      // A refused plan decision means the server had already decided (another
-      // tab, or the machine moved on) — undo the optimistic mark so the block
-      // reads undecided instead of lying "approved…" and re-offers.
-      if (!action.accepted && ['approve_plan', 'reject_plan'].includes(action.cmd)) {
-        for (let i = s.blocks.length - 1; i >= 0; i--) {
-          const b = s.blocks[i]
-          if (b.kind === 'plan' && b.decision !== null) {
-            b.decision = null
-            break
-          }
-        }
-      }
+    case 'ack':
       // The tool_call_end frame clears the card on every tab; this clears
       // the submitter's card on the accepted ack, a frame earlier.
-      if (
-        action.accepted
-        && ['answer_tool', 'approve_plan', 'reject_plan'].includes(action.cmd)
-      ) {
+      if (action.accepted && action.cmd === 'answer_tool') {
         s.paused = null
       }
       break
-    }
     case 'error':
       push(s, {
         kind: 'error',
@@ -542,37 +476,6 @@ export function useConsole(send: (cmd: Command) => void) {
     send({ cmd: 'answer_tool', tool_id: toolId, answers })
   }
 
-  // The shared decision path for the dock ask and the inline card: mark the
-  // block's decision optimistically (a refused ack undoes it) and send the
-  // command.  The decision === null guard keeps double-clicks idempotent.
-  function approvePlan(planId: string, mode: 'manual' | 'auto') {
-    const raw = toRaw(state)
-    for (let i = raw.blocks.length - 1; i >= 0; i--) {
-      const b = raw.blocks[i]
-      if (b.kind === 'plan' && b.plan.id === planId) {
-        if (b.decision === null) {
-          applyFrame({ type: 'local_plan_decision', planId: b.id, decision: mode })
-        }
-        break // at most one block per plan id
-      }
-    }
-    send({ cmd: 'approve_plan', plan_id: planId, mode })
-  }
-
-  function rejectPlan(planId: string, feedback: string) {
-    const raw = toRaw(state)
-    for (let i = raw.blocks.length - 1; i >= 0; i--) {
-      const b = raw.blocks[i]
-      if (b.kind === 'plan' && b.plan.id === planId) {
-        if (b.decision === null) {
-          applyFrame({ type: 'local_plan_decision', planId: b.id, decision: 'rejected' })
-        }
-        break
-      }
-    }
-    send({ cmd: 'reject_plan', plan_id: planId, feedback })
-  }
-
   function setMode(mode: Mode) {
     // Optimistic — the server's session_info broadcast confirms it.
     applyFrame({ type: 'local_mode', mode })
@@ -584,7 +487,7 @@ export function useConsole(send: (cmd: Command) => void) {
    *  Deliberately not optimistic, unlike setMode: the pill shows the SPEC,
    *  and only the server holds the slot table that maps a slot name to one
    *  — predicting it locally would be a guess.  A refused switch leaves
-   *  nothing to undo (the reducer consults acks for plan decisions only).
+   *  nothing to undo.
    */
   function setModel(slot: string) {
     if (state.busy) return
@@ -636,8 +539,6 @@ export function useConsole(send: (cmd: Command) => void) {
     sendCompact,
     cancelTurn,
     answerTool,
-    approvePlan,
-    rejectPlan,
     setMode,
     setModel,
     setEffort,

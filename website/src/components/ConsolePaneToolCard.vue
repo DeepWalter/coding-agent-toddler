@@ -2,7 +2,14 @@
 import { computed } from 'vue'
 import type { Block, EditSelection, TabEntry } from '../types'
 import { blockStatus } from '../blockStatus'
-import { editSelection, toolBodyTab, toolCard, toolTab, type ToolCardRow } from '../toolCard'
+import {
+  editSelection,
+  toolBodyTab,
+  toolCard,
+  toolDocTab,
+  toolTab,
+  type ToolCardRow,
+} from '../toolCard'
 import ConsolePaneToolCardDiff from './ConsolePaneToolCardDiff.vue'
 import ConsolePaneToolCardQuestions from './ConsolePaneToolCardQuestions.vue'
 import ConsolePaneToolCardRow from './ConsolePaneToolCardRow.vue'
@@ -12,6 +19,7 @@ import SymlinkTag from './SymlinkTag.vue'
 const props = defineProps<{ block: Extract<Block, { kind: 'tool' }> }>()
 const emit = defineEmits<{
   'open-text': [tab: Extract<TabEntry, { kind: 'text' }>]
+  'open-doc': [tab: Extract<TabEntry, { kind: 'markdown' }>]
   'open-file': [path: string, selection?: EditSelection]
 }>()
 
@@ -34,6 +42,13 @@ function open(row: ToolCardRow) {
 function openBody() {
   const tab = toolBodyTab(props.block, card.value)
   if (tab) emit('open-text', tab)
+}
+
+/** The title's click: the call's document whole, rendered, in the editor.
+ *  A plan is the case; a card with no document has no such tab. */
+function openDoc() {
+  const tab = toolDocTab(props.block, card.value)
+  if (tab) emit('open-doc', tab)
 }
 
 /** A title naming a file opens it — the editor is where a path is read, and
@@ -75,6 +90,16 @@ function openPath() {
         class="tool-call-path static"
         :title="path.abs"
       >{{ path.label }}</span>
+      <!-- A call whose body is a document — a plan — names it by its
+           title, and the title opens the document in the editor.  The
+           document itself never fits the card. -->
+      <button
+        v-else-if="card.document && card.description"
+        type="button"
+        class="tool-call-path"
+        :title="`Open the plan: ${card.description}`"
+        @click="openDoc"
+      >{{ card.description }}</button>
       <span v-else-if="card.description" class="tool-call-desc">{{ card.description }}</span>
       <!-- The markers ride after the title chain, not inside it: the
            button's text stays the basename alone.  Symlink first — it

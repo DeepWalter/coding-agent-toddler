@@ -13,8 +13,9 @@ import { api } from './api'
 import { useConsole } from './composables/useConsole'
 import { useGitStatus, WRITE_TOOLS } from './composables/useGitStatus'
 import { useWebSocket } from './composables/useWebSocket'
-import type { Block, EditSelection, Mode, RevealRequest, TabEntry } from './types'
-import { planDocTab, tabKey } from './utils'
+import type { EditSelection, Mode, RevealRequest, TabEntry } from './types'
+import { callDocTab } from './toolCard'
+import { tabKey } from './utils'
 
 // Transport → state: every websocket frame goes through the console
 // reducer; the connection refs drive the status bar and input gating.
@@ -28,8 +29,6 @@ const {
   sendCompact,
   cancelTurn,
   answerTool,
-  approvePlan,
-  rejectPlan,
   setMode,
   setModel,
   setEffort,
@@ -59,14 +58,24 @@ onFrame((frame) => {
   ) {
     fileSweep.value++
   }
-  // A plan arriving opens its document: the decision bar is up, and the
-  // plan itself is the thing to read while it waits — behind a title click
-  // it would only be found by a reader who already knew it was there.
-  // Only the live proposal: a hello replay re-renders the line (and the
-  // latest step snapshot) without stealing the editor from whatever is
-  // open, and the title click stays the way back to a document that was
-  // closed.
-  if (frame.type === 'plan_proposed') openDoc(planDocTab(frame.plan))
+  // A plan is read in the editor, not the console: the start frame carries
+  // the whole document, so open it as the turn proposes it.  Only the live
+  // proposal — a hello replay leaves whatever is open alone, and the card's
+  // title is the way back to the document.
+  if (
+    frame.type === 'tool_call_start' &&
+    frame.tool_name === 'propose_plan'
+  ) {
+    const title = frame.input.title
+    const markdown = frame.input.plan_markdown
+    if (
+      typeof title === 'string' &&
+      typeof markdown === 'string' &&
+      markdown.trim()
+    ) {
+      openDoc(callDocTab(frame.tool_id, title.trim(), markdown))
+    }
+  }
 })
 void git.refresh()
 
@@ -94,31 +103,10 @@ const conversationTitle = computed(
   () => state.conversation?.title ?? 'New conversation',
 )
 
-// The plan block awaiting THIS tab's decision, if any — the console dock
-// floats its decision bar over the input bar while it exists, and it is the
-// only place a plan is decided.  busy is required: an undecided plan while
-// idle (a cancelled turn) must not float — the user can still type.  Only
-// the LAST plan block counts — at most one undecided plan exists in practice
-// (rejected/approved blocks are decided, new proposals supersede decided
-// ones).
-const awaitingPlan = computed<Extract<Block, { kind: 'plan' }> | null>(() => {
-  if (!state.busy) return null
-  for (let i = state.blocks.length - 1; i >= 0; i--) {
-    const b = state.blocks[i]
-    if (b.kind !== 'plan') continue
-    if (b.decision === null) return b
-    return null // a later, decided plan supersedes any earlier undecided one
-  }
-  return null
-})
-const awaitingPlanId = computed(() => awaitingPlan.value?.id ?? null)
-
-// True while the console dock floats an ask (tool gate or awaiting plan)
-// over the input bar — the console pins to the bottom then, so the content
-// being asked about sits right above the card.
-const askVisible = computed(
-  () => state.paused !== null || awaitingPlanId.value !== null,
-)
+// True while the console dock floats an ask (a tool gate, which includes a
+// plan's approval) over the input bar — the console pins to the bottom then,
+// so the content being asked about sits right above the card.
+const askVisible = computed(() => state.paused !== null)
 
 // Three split panes: explorer | editor | console.  Each divider drags its
 // leading pane's width as a % of the split width, clamped cross-wise so
@@ -578,14 +566,15 @@ function openText(entry: Extract<TabEntry, { kind: 'text' }>) {
   persistTabs()
 }
 
-/** Open a rendered markdown document the app holds — a plan's display text.
- *  One tab per document id, ephemeral like a diff tab: the content arrives
- *  with the frame and never has a disk copy to restore from. */
+/** Open a rendered markdown document the app holds — a plan tool card's
+ *  document.  One tab per document id, ephemeral like a diff tab: the
+ *  content arrives with the call and never has a disk copy to restore
+ *  from. */
 function openDoc(entry: Extract<TabEntry, { kind: 'markdown' }>) {
   const existing = openTabs.value.find((t) => tabKey(t) === tabKey(entry))
   if (existing) {
-    // Refreshed on a hit, matching openText — a no-op today, since the
-    // plan's markdown is frozen at proposal time.
+    // Refreshed on a hit, matching openText — a no-op today, since a
+    // plan's markdown is frozen when the call is made.
     if (existing.kind === 'markdown') existing.content = entry.content
     activeTab.value = existing
   } else if (openTabs.value.length < MAX_OPEN_TABS) {
@@ -972,12 +961,11 @@ function onDividerUp(event: PointerEvent) {
             @open-doc="openDoc"
           />
         </div>
-        <!-- One floating card occupies the bottom slot: the tool gate, an
-             awaiting plan's decision bar, or the input bar.  The dock is
+        <!-- One floating card occupies the bottom slot: the tool gate (a
+             plan's approval included) or the input bar.  The dock is
              positioned against this pane and reports --bar-h to it. -->
         <ConsoleDock
           :paused="state.paused"
-          :awaiting-plan="awaitingPlan"
           :busy="state.busy"
           :connected="connected"
           :mode="pillMode"
@@ -995,8 +983,6 @@ function onDividerUp(event: PointerEvent) {
           @set-effort="setEffort"
           @compact="sendCompact"
           @answer-tool="answerTool"
-          @approve-plan="approvePlan"
-          @reject-plan="rejectPlan"
         />
       </section>
     </div>

@@ -49,6 +49,15 @@ interface CardSpec {
   content?: {
     param: string
   }
+  /** The call carries a markdown document — a plan — that is read in the
+   *  editor rather than in the card: the heading's title opens it, and the
+   *  success ack is not worth an OUT row.  `param` names the argument. */
+  document?: {
+    param: string
+  }
+  /** The parameter carrying the call's own title, where it has one.  The
+   *  heading shows it in place of the description parameter. */
+  titleParam?: string
   /** The call is a set of single-choice questions: the box is the
    *  questions layout, and the chosen answers come from the result
    *  metadata.  No success OUT row — the chosen rows are the result. */
@@ -104,6 +113,14 @@ const CARDS = new Map<string, CardSpec>([
     name: 'Edit',
     path: { param: 'file_path' },
     diff: { oldParam: 'old_string', newParam: 'new_string' },
+  }],
+  // A plan call is its own record: the body is the document the user was
+  // asked to approve, and the heading names it by its title.  The ack that
+  // says "execute it" is not user-facing, so a success adds no OUT row.
+  ['propose_plan', {
+    name: 'Plan',
+    titleParam: 'title',
+    document: { param: 'plan_markdown' },
   }],
   // A question call is its own record: the questions and the chosen
   // answers are read from the call's input and result metadata, not from
@@ -175,6 +192,10 @@ export interface ToolCard {
   body: EditDiffRow[] | null
   /** What the body is, so the footer and the opened tab can name it. */
   bodyKind: 'diff' | 'content' | null
+  /** The call's markdown document, where it has one (a plan).  It is not
+   *  drawn in the card — the heading's title opens it in the editor — but
+   *  its presence suppresses the success OUT row. */
+  document: string | null
   /** An ask_user call's questions, with the chosen answers once the call
    *  has landed.  Null for every other tool, and null while the call waits:
    *  the dock's card is the live ask, and this one is its record. */
@@ -236,6 +257,9 @@ export function toolCard(block: ToolBlock): ToolCard {
     if (text) body = editDiff('', text)
     if (body) bodyKind = 'content'
   }
+  const document = spec?.document
+    ? param(block, spec.document.param) || null
+    : null
   // The result row is the result, so it appears with one: a call still
   // running holds what it was told to do and nothing else — the gutter's
   // spinner is what says it is live — and a call the turn abandoned never
@@ -243,7 +267,7 @@ export function toolCard(block: ToolBlock): ToolCard {
   // already say how that ended.  A body tool's success is already the body,
   // so its OUT row is the failure reason alone.
   const result = block.result
-  const hasBody = !!(spec?.diff || spec?.content)
+  const hasBody = !!(spec?.diff || spec?.content || document)
   if (spec?.questions) {
     // The chosen choices are the result; only a failure needs a row.
     if (result && !result.success) {
@@ -282,7 +306,7 @@ export function toolCard(block: ToolBlock): ToolCard {
   const target = block.path ?? block.path_abs
   return {
     name: spec?.name ?? block.tool_name,
-    description: param(block, 'description'),
+    description: param(block, spec?.titleParam ?? 'description'),
     // A path the model left out is no path: the title falls back to the
     // call's own description rather than showing an empty link.
     //
@@ -318,6 +342,7 @@ export function toolCard(block: ToolBlock): ToolCard {
     rows,
     body,
     bodyKind,
+    document,
     questions,
   }
 }
@@ -457,4 +482,32 @@ export function toolBodyTab(
     language: 'diff',
     content: editDiffText(card.body),
   }
+}
+
+/** The editor tab a call's markdown document opens as — a plan, rendered
+ *  rather than shown verbatim.  Keyed by the call id, so the auto-open on
+ *  the start frame and the card's title click land on one tab. */
+export function callDocTab(
+  toolId: string,
+  title: string,
+  markdown: string,
+): Extract<TabEntry, { kind: 'markdown' }> {
+  return {
+    kind: 'markdown',
+    id: `tool:${toolId}:markdown`,
+    title: title || 'Plan',
+    content: markdown,
+  }
+}
+
+/** The document tab a tool card's title opens, or null for a card without
+ *  one. */
+export function toolDocTab(
+  block: ToolBlock,
+  card: ToolCard,
+): Extract<TabEntry, { kind: 'markdown' }> | null {
+  if (!card.document) return null
+  return callDocTab(
+    block.tool_id, card.description || card.name, card.document,
+  )
 }

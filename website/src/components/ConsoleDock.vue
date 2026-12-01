@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import type {
-  Block,
   Mode,
   ModelSlotInfo,
   Paused,
@@ -10,16 +9,13 @@ import type {
 } from '../types'
 import ConsoleDockInputBar from './ConsoleDockInputBar.vue'
 import ConsoleDockPausePrompt from './ConsoleDockPausePrompt.vue'
-import ConsoleDockPlanAsk from './ConsoleDockPlanAsk.vue'
 import ConsoleDockQuestion from './ConsoleDockQuestion.vue'
 
 // One floating card occupies the console's bottom slot at any time: the tool
-// gate (state.paused), a plan awaiting THIS tab's decision, or the input bar.
-// Paused first — only a live server wait is guaranteed actionable; an
-// undecided plan on a stale tab may be dead (approved elsewhere).
+// gate (state.paused) or the input bar.  A plan is a tool gate like any
+// other, so its markdown and rows arrive on the same pause card.
 const props = defineProps<{
   paused: Paused | null
-  awaitingPlan: Extract<Block, { kind: 'plan' }> | null
   busy: boolean
   connected: boolean
   mode: Mode
@@ -40,8 +36,6 @@ const emit = defineEmits<{
   'set-effort': [tier: string]
   compact: []
   'answer-tool': [toolId: string, answers: PromptAnswer[] | null]
-  'approve-plan': [planId: string, mode: 'manual' | 'auto']
-  'reject-plan': [planId: string, feedback: string]
 }>()
 
 // The questions of an ask-user pause, [] for any other shape.  A computed
@@ -93,15 +87,6 @@ onBeforeUnmount(() => dockObserver?.disconnect())
       :paused="paused"
       :busy="busy"
       @answer="(answers) => emit('answer-tool', paused?.tool_id ?? '', answers)"
-      @cancel="emit('cancel')"
-    />
-    <ConsoleDockPlanAsk
-      v-else-if="awaitingPlan"
-      :key="awaitingPlan.id"
-      :block="awaitingPlan"
-      :busy="busy"
-      @approve="(planId, mode) => emit('approve-plan', planId, mode)"
-      @reject="(planId, feedback) => emit('reject-plan', planId, feedback)"
       @cancel="emit('cancel')"
     />
     <ConsoleDockInputBar
