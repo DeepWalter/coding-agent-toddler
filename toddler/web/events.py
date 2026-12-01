@@ -5,9 +5,9 @@ subclass (or payload type) to its protocol frame.  Frame ``type`` strings
 are the snake_case event class names — that is the wire contract the
 frontend switches on.
 
-:class:`~toddler.tools.plan.Plan`, :class:`~toddler.tools.base.ToolResult`
-and :class:`~toddler.llm.TokenUsage` have no ``to_dict``, so their fields
-are mapped explicitly here.
+:class:`~toddler.tools.base.ToolResult` and
+:class:`~toddler.llm.TokenUsage` have no ``to_dict``, so their fields are
+mapped explicitly here.
 """
 
 from __future__ import annotations
@@ -21,7 +21,6 @@ from toddler.agent.events import (
     AgentPaused,
     ContentDelta,
     FatalAgentError,
-    PlanProposed,
     ReasoningDelta,
     RecoverableAgentError,
     TodoUpdate,
@@ -31,7 +30,7 @@ from toddler.agent.events import (
 )
 from toddler.llm import TokenUsage
 from toddler.llm.messages import Message
-from toddler.tools import HIDDEN_TOOL_NAMES, Plan, ToolResult
+from toddler.tools import HIDDEN_TOOL_NAMES, ToolResult
 from toddler.web.files import (
     tool_path,
     tool_path_abs,
@@ -41,25 +40,11 @@ from toddler.web.files import (
 
 __all__ = [
     "serialize_event",
-    "serialize_plan",
     "serialize_token_usage",
     "serialize_tool_result",
     "serialize_transcript",
     "tool_card_paths",
 ]
-
-
-def serialize_plan(plan: Plan) -> dict:
-    """Serialize a :class:`Plan` to its JSON frame.
-
-    The plan is markdown; the browser's document view renders the same
-    body the CLI prints, frozen at proposal time.
-    """
-    return {
-        "id": plan.id,
-        "title": plan.title,
-        "markdown": plan.markdown,
-    }
 
 
 def serialize_tool_result(result: ToolResult | None) -> dict | None:
@@ -303,9 +288,6 @@ def serialize_event(event: AgentEvent, root: Path) -> dict | None:  # noqa: C901
                 **tool_card_paths(root, input),
                 "result": serialize_tool_result(result),
             }
-
-        case PlanProposed(plan=plan):
-            return {"type": "plan_proposed", "plan": serialize_plan(plan)}
 
         case TodoUpdate(items=items):
             # Complete snapshot; an empty list clears the checklist.

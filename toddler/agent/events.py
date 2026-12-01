@@ -8,7 +8,6 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from toddler.llm import TokenUsage
     from toddler.tools.base import ToolResult
-    from toddler.tools.plan import Plan
     from toddler.tools.prompts import ToolCallPrompt
     from toddler.tools.todo import TodoItem
 
@@ -102,15 +101,8 @@ class ToolCallEnd(AgentEvent):
 
 
 # ---------------------------------------------------------------------------
-# Plan mode events
+# Execution progress events
 # ---------------------------------------------------------------------------
-
-
-@dataclass
-class PlanProposed(AgentEvent):
-    """The agent is presenting a plan for user approval."""
-
-    plan: Plan  # forward reference to tools.plan.Plan
 
 
 @dataclass

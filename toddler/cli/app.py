@@ -17,7 +17,6 @@ from toddler.agent.events import (
     AgentPaused,
     ContentDelta,
     FatalAgentError,
-    PlanProposed,
     ReasoningDelta,
     RecoverableAgentError,
     TodoUpdate,
@@ -30,7 +29,6 @@ from toddler.cli.input_handler import InputHandler
 from toddler.cli.renderer import create_renderer
 from toddler.config.settings import Settings
 from toddler.session.manager import SessionManager
-from toddler.tools.policy import PermissionMode
 from toddler.tools.prompts import ChoiceLevel, ChoiceType, PromptAnswer
 
 logger = logging.getLogger(__name__)
@@ -342,8 +340,25 @@ class CLIApp:
                         # A single-choice gate: the selected row's level
                         # decides the answer, whatever it was titled.
                         rows = choices.data
+                        # A markdown body is the thing being decided — the
+                        # plan — so it is shown in full rather than
+                        # flattened into the prompt line.  A plain body
+                        # (a shell command) stays in that line.
+                        markdown_body = (
+                            event.prompt.content
+                            if event.prompt.content
+                            and event.prompt.content_format == "markdown"
+                            else None
+                        )
+                        if markdown_body is not None:
+                            self._renderer.on_pause_content(markdown_body)
+                            prompt = event.prompt.title
+                            if event.prompt.description:
+                                prompt += f" — {event.prompt.description}"
+                        else:
+                            prompt = event.prompt.one_line()
                         result = await self._renderer.confirm(
-                            prompt=event.prompt.one_line(),
+                            prompt=prompt,
                             choices=[row.title for row in rows],
                             feedback_index=next(
                                 (
@@ -359,13 +374,28 @@ class CLIApp:
                                 event.tool_id, None,
                             )
                         else:
-                            self._session_mgr.agent.answer_tool_call(
-                                event.tool_id,
-                                [PromptAnswer(
-                                    choice=result.choice_index,
-                                    content=result.feedback,
-                                )],
+                            chosen = rows[result.choice_index]
+                            accepted = (
+                                self._session_mgr.agent.answer_tool_call(
+                                    event.tool_id,
+                                    [PromptAnswer(
+                                        choice=result.choice_index,
+                                        content=result.feedback,
+                                    )],
+                                )
                             )
+                            if (
+                                accepted
+                                and markdown_body is not None
+                                and chosen.level is not ChoiceLevel.DENY
+                            ):
+                                # The body replaced the output panel; the
+                                # continuation — execution, or a revised
+                                # plan — starts it over.
+                                self._renderer.start(
+                                    turn_number=turn_number,
+                                    output_path=output_path,
+                                )
 
                 case AgentFinished():
                     self._renderer.stop()
@@ -389,75 +419,6 @@ class CLIApp:
                     self._renderer.pause()
                     self._renderer.on_agent_error(event)
                     return
-
-                case PlanProposed():
-                    # Explore phase already stopped the renderer.
-                    # on_plan_proposed re-enters the alt screen for
-                    # streaming mode and displays the plan there;
-                    # for non-streaming it prints to the main console.
-                    self._renderer.on_plan_proposed(event)
-
-                    result = await self._renderer.confirm(
-                        prompt="Approve this plan?",
-                        choices=[
-                            "approve with manual accept",
-                            "approve with auto accept",
-                            "deny",
-                            "feedback",
-                        ],
-                        feedback_index=3,
-                    )
-
-                    match result.decision:
-                        case "approve_with_manual":
-                            accepted = self._session_mgr.approve_plan(
-                                plan_id=event.plan.id,
-                                permission_mode=PermissionMode.MANUAL,
-                            )
-                            if accepted:
-                                # Reset content for execution phase.
-                                # A stale approval (ignored by the
-                                # planner) leaves the turn waiting on
-                                # the current plan's decision, so the
-                                # renderer must stay on the plan panel.
-                                self._renderer.start(
-                                    turn_number=turn_number,
-                                    output_path=output_path,
-                                )
-                        case "approve_with_auto":
-                            accepted = self._session_mgr.approve_plan(
-                                plan_id=event.plan.id,
-                                permission_mode=PermissionMode.AUTO,
-                            )
-                            if accepted:
-                                # Reset content for execution phase.
-                                # See approve_with_manual above.
-                                self._renderer.start(
-                                    turn_number=turn_number,
-                                    output_path=output_path,
-                                )
-                        case "feedback":
-                            rejected = self._session_mgr.reject_plan(
-                                plan_id=event.plan.id,
-                                feedback=result.feedback or "",
-                            )
-                            if rejected and result.feedback:
-                                # Feedback loop: reset content for
-                                # new explore phase.  A stale rejection
-                                # (ignored by the planner) leaves the
-                                # turn waiting on the current plan's
-                                # decision, so the renderer must stay
-                                # on the plan panel.
-                                self._renderer.start(
-                                    turn_number=turn_number,
-                                    output_path=output_path,
-                                )
-                        case "deny":
-                            self._session_mgr.reject_plan(
-                                plan_id=event.plan.id,
-                            )
-                            # Renderer stays stopped (or will be
-                            # stopped by AgentFinished handler).
 
                 case _:
                     pass

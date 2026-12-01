@@ -42,7 +42,6 @@ from toddler.agent.events import (
     AgentPaused,
     ContentDelta,
     FatalAgentError,
-    PlanProposed,
     ReasoningDelta,
     RecoverableAgentError,
     TodoUpdate,
@@ -53,6 +52,7 @@ from toddler.agent.events import (
 from toddler.llm import TokenUsage
 from toddler.tools import HIDDEN_TOOL_NAMES, QuestionTool
 from toddler.tools.base import CALL_DESCRIPTION_PARAM
+from toddler.tools.plan import PROPOSE_PLAN_NAME
 from toddler.tools.prompts import ChoiceType
 from toddler.tools.shell import Shell
 from toddler.tools.todo import TodoItem, TodoStatus
@@ -170,10 +170,7 @@ class ConfirmResult:
     of answered.
     """
 
-    decision: Literal[
-        "approve", "deny", "feedback",
-        "approve_with_manual", "approve_with_auto",
-    ]
+    decision: Literal["approve", "deny", "feedback"]
     feedback: str | None = None
     choice_index: int | None = None
     cancelled: bool = False
@@ -424,13 +421,14 @@ class Renderer(ABC):
             Text(f"⚠ [{label}] {event.message}", style=_TOOL_ERROR)
         )
 
-    def on_plan_proposed(self, event: PlanProposed) -> None:
-        """Render a proposed plan for user review.
+    def on_pause_content(self, content: str) -> None:
+        """Show a pause's markdown body before the confirmation.
 
-        Shows the full plan — title, summary, steps, risks, rationale,
-        and estimated files touched — as formatted markdown.
+        Only a body a tool declares as markdown reaches here — the plan,
+        which the user is being asked to read and approve.  A plain body
+        (a shell command) stays in the prompt's own one-line summary.
         """
-        self.markdown(event.plan.format_for_display())
+        self.markdown(content)
 
     def on_todo_update(self, event: TodoUpdate) -> None:
         """Print the complete todo list, one line per item.
@@ -977,14 +975,6 @@ class StreamingRenderer(Renderer):
                 return ConfirmResult(
                     decision="feedback", feedback=buf, choice_index=idx,
                 )
-            elif sel == "approve with manual accept":
-                return ConfirmResult(
-                    decision="approve_with_manual", choice_index=idx,
-                )
-            elif sel == "approve with auto accept":
-                return ConfirmResult(
-                    decision="approve_with_auto", choice_index=idx,
-                )
             elif sel in ("approve", "yes", "y", "ok"):
                 return ConfirmResult(decision="approve", choice_index=idx)
             else:
@@ -997,23 +987,23 @@ class StreamingRenderer(Renderer):
             self._refresh(force=True)
 
     # ------------------------------------------------------------------
-    # Plan display (override)
+    # Pause display (override)
     # ------------------------------------------------------------------
 
-    def on_plan_proposed(self, event: PlanProposed) -> None:
-        """Display a proposed plan in the output panel.
+    def on_pause_content(self, content: str) -> None:
+        """Display a pause's markdown body in the output panel.
 
-        If the renderer was stopped (e.g. after the explore phase
-        completed), re-enters the alternate screen so the plan and
-        confirmation table stay in the same visual context.
+        The body replaces whatever the turn had streamed so far: it is
+        the thing being decided, and the confirmation table sits under it
+        in the same visual context.  If the renderer was stopped (a phase
+        that ended before the pause), re-enters the alternate screen
+        without resetting the accumulated state.
         """
         if self._stopped:
-            # Re-enter alt screen without resetting accumulated state;
-            # the plan text replaces whatever was in the output panel.
             self._dismiss_prompt = False
             self._stopped = False
             self._live.start()
-        self._text = event.plan.format_for_display()
+        self._text = content
         self._refresh(force=True)
 
     def on_todo_update(self, event: TodoUpdate) -> None:
@@ -1833,14 +1823,6 @@ class NonStreamingRenderer(Renderer):
                     choice_index=matched,
                 )
             return ConfirmResult(decision="deny", cancelled=True)
-        elif choice.lower() == "approve with manual accept":
-            return ConfirmResult(
-                decision="approve_with_manual", choice_index=matched,
-            )
-        elif choice.lower() == "approve with auto accept":
-            return ConfirmResult(
-                decision="approve_with_auto", choice_index=matched,
-            )
         elif choice.lower() in ("approve", "yes", "y", "ok"):
             return ConfirmResult(decision="approve", choice_index=matched)
         return ConfirmResult(decision="deny", choice_index=matched)
@@ -1944,6 +1926,10 @@ def _format_tool_signature(name: str, params: dict) -> str:
         raw = params.get("questions")
         count = len(raw) if isinstance(raw, (list, tuple)) else 0
         return f"{name}({count} question{'' if count == 1 else 's'})"
+
+    if name == PROPOSE_PLAN_NAME:
+        title = _one_line(str(params.get("title", "")))
+        return f"{name}({_clip(title, 40)!r})" if title else name
 
     parts: list[str] = []
     for k, v in params.items():
@@ -2057,6 +2043,10 @@ def _format_tool_call(name: str, params: dict) -> str:
         raw = params.get("questions")
         count = len(raw) if isinstance(raw, (list, tuple)) else 0
         return f"{name}({count} question{'' if count == 1 else 's'})"
+
+    if name == PROPOSE_PLAN_NAME:
+        title = _one_line(str(params.get("title", "")))
+        return f"{name}({_clip(title, 60)!r})" if title else name
 
     short: dict[str, str] = {}
     for k, v in params.items():

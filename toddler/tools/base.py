@@ -16,6 +16,7 @@ from toddler.tools.policy import (
 from toddler.tools.prompts import (
     ALLOW_CALL_TITLE,
     DEFAULT_SINGLE_CHOICES,
+    ContentFormat,
     PromptChoices,
     ToolCallPrompt,
 )
@@ -360,6 +361,16 @@ class BaseTool(ABC):
         """
         return None
 
+    def _prompt_content_format(self, **kwargs) -> ContentFormat:  # noqa: ARG002
+        """How a front-end should render :meth:`_prompt_content`.
+
+        Default: plain text, shown verbatim.  A tool whose body is a
+        document written to be read — ``propose_plan`` — returns
+        ``"markdown"`` so each surface can render it instead of boxing it
+        as a code block.
+        """
+        return "plain"
+
     def _prompt_choices(self, **kwargs) -> PromptChoices:  # noqa: ARG002
         """The rows the pause offers, or the questions it asks.
 
@@ -426,4 +437,5 @@ class BaseTool(ABC):
             content=self._prompt_content(**kwargs),
             description=self._prompt_description(**kwargs),
             choices=self._prompt_choices(**kwargs),
+            content_format=self._prompt_content_format(**kwargs),
         )

@@ -13,6 +13,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum
+from typing import Literal
 
 __all__ = [
     "ALLOW_CALL_TITLE",
@@ -20,6 +21,7 @@ __all__ = [
     "AnswerVerdict",
     "ChoiceLevel",
     "ChoiceType",
+    "ContentFormat",
     "DEFAULT_SINGLE_CHOICES",
     "PromptAnswer",
     "PromptChoice",
@@ -44,6 +46,11 @@ ALLOW_CALL_TITLE = "Allow this tool call?"
 #: gets one line and no more; the browser is handed the same text whole
 #: and scrolls it, so this cut is the terminal's alone.
 ONE_LINE_DETAIL_LIMIT = 200
+
+#: How a front-end renders a pause's ``content``: verbatim text (a shell
+#: command, where every character is the call) or markdown (a document
+#: written to be read before deciding, like a plan).
+ContentFormat = Literal["plain", "markdown"]
 
 
 class ChoiceLevel(Enum):
@@ -215,10 +222,13 @@ class ToolCallPrompt:
     content block, the terminal flattens everything to a line.
 
     ``content`` is the call's body, for a tool whose arguments have one —
-    today only ``Shell``, whose command *is* the decision.  ``description``
-    is the call's own line about what it does: the ``description``
-    parameter, or the file the call names.  ``None`` is "nothing to show"
-    rather than an empty string, and the wire form keeps the difference.
+    a shell command, whose text *is* the decision, or a plan, whose
+    markdown is what the user reads before answering.  ``content_format``
+    says which: plain text is shown verbatim, markdown is rendered.
+    ``description`` is the call's own line about what it does: the
+    ``description`` parameter, or the file the call names.  ``None`` is
+    "nothing to show" rather than an empty string, and the wire form
+    keeps the difference.
 
     ``choices`` is what the pause asks for.  An ordinary call carries the
     approve/deny/feedback set (:data:`DEFAULT_SINGLE_CHOICES`); a tool
@@ -233,6 +243,7 @@ class ToolCallPrompt:
     content: str | None = None
     description: str | None = None
     choices: PromptChoices = DEFAULT_SINGLE_CHOICES
+    content_format: ContentFormat = "plain"
 
     def to_dict(self) -> dict:
         """The wire form — all keys present."""
@@ -241,6 +252,7 @@ class ToolCallPrompt:
             "content": self.content,
             "description": self.description,
             "choices": self.choices.to_dict(),
+            "content_format": self.content_format,
         }
 
     def one_line(self) -> str:

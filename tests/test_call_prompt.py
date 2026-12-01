@@ -105,6 +105,7 @@ class TestToolCallPrompt:
                     {"title": "Tell Toddler what to do instead", "level": "feedback"},
                 ],
             },
+            "content_format": "plain",
         }
 
     def test_it_is_frozen(self):
@@ -184,6 +185,7 @@ class TestPromptParts:
     def test_the_base_answers_defaults(self):
         assert _BareTool()._prompt_title() == ALLOW_CALL_TITLE
         assert _BareTool()._prompt_content(command="ls -la") is None
+        assert _BareTool()._prompt_content_format() == "plain"
         assert _BareTool()._prompt_choices() is DEFAULT_SINGLE_CHOICES
 
     def test_the_default_gate_offers_a_feedback_row(self):

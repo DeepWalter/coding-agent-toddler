@@ -16,12 +16,9 @@ from toddler.agent.events import (
     AgentCancelled,
     AgentEvent,
     AgentFinished,
-    AgentPaused,
     ConversationTitle,
-    PlanProposed,
     TodoUpdate,
     ToolCallEnd,
-    ToolCallStart,
 )
 from toddler.agent.loop import AgentLoop
 from toddler.agent.state_machine import AgentMode, AgentStateMachine
@@ -46,22 +43,12 @@ from toddler.session.storage import StorageManager
 from toddler.tools import create_default_registry
 from toddler.tools.base import ToolResult
 from toddler.tools.executor import ToolExecutor
-from toddler.tools.plan import (
-    PLAN_CHOICE_APPROVE,
-    PLAN_CHOICE_APPROVE_AUTO,
-    PLAN_CHOICE_FEEDBACK,
-    PLAN_CHOICE_REJECT,
-    PROPOSE_PLAN_NAME,
-    Plan,
-    PlanValidationError,
-    ProposePlanTool,
-)
+from toddler.tools.plan import PROPOSE_PLAN_NAME, ProposePlanTool
 from toddler.tools.policy import (
     FileScopePolicy,
     PermissionManager,
     PermissionMode,
 )
-from toddler.tools.prompts import PromptAnswer
 from toddler.tools.todo import (
     TODO_TOOL_NAME,
     TodoItem,
@@ -148,11 +135,6 @@ class SessionManager:
                 ckpt_manager=self._ckpt_mgr,
             ),
         )
-
-        # The plan proposal awaiting the user's decision: the tool call id
-        # is the plan's identity, and the parsed plan backs PlanProposed.
-        self._plan_tool_id: str | None = None
-        self._proposed_plan: Plan | None = None
 
         # Current session + context (set via resolve())
         self._session: Session | None = None
@@ -517,16 +499,11 @@ class SessionManager:
         if self._ctx is not None:
             self._ctx.set_cross_conversation_context(prior_titles)
 
-        # A turn never inherits the previous turn's proposal.
-        self._plan_tool_id = None
-        self._proposed_plan = None
-
         # --- Arm the tools for the phase the turn starts in ---
         if self._sm.is_plan:
-            # Every plan cycle starts from the safe baseline — the
-            # approval UI then lets the user explicitly choose AUTO.
-            # Goes through set_permission_mode so observers (the web
-            # UI's session-info broadcaster) see the gating flip.
+            # Every plan cycle starts from the safe baseline.  Goes
+            # through set_permission_mode so observers (the web UI's
+            # session-info broadcaster) see the gating flip.
             self.set_permission_mode(PermissionMode.MANUAL)
             self._activate_plan_exploration()
         elif self._sm.is_executing:
@@ -545,25 +522,13 @@ class SessionManager:
                     )
                     continue
 
-                # The plan proposal is a tool call.  Its pause is
-                # translated into PlanProposed; the user's decision comes
-                # back through approve_plan()/reject_plan(), which answer
-                # the same pause.  A malformed plan never produces a pause
-                # — the loop returns the failed call to the model.
+                # The plan's approval is an ordinary tool gate: the pause
+                # reaches the front-end as AgentPaused, and the answer
+                # comes back through AgentLoop.answer_tool_call().  A
+                # successful call means the user granted it, which is the
+                # signal to swap the turn into execution.  A malformed
+                # plan never pauses and never succeeds.
                 if (
-                    isinstance(event, ToolCallStart)
-                    and event.tool_name == PROPOSE_PLAN_NAME
-                ):
-                    self._remember_proposal(event)
-                elif (
-                    isinstance(event, AgentPaused)
-                    and event.tool_id
-                    and event.tool_id == self._plan_tool_id
-                    and self._proposed_plan is not None
-                ):
-                    yield PlanProposed(plan=self._proposed_plan)
-                    continue
-                elif (
                     isinstance(event, ToolCallEnd)
                     and event.tool_name == PROPOSE_PLAN_NAME
                 ):
@@ -615,8 +580,6 @@ class SessionManager:
             else []
         )
         await self.save()
-        self._plan_tool_id = None
-        self._proposed_plan = None
         self._sm.reset()
         self._sm.notify_observers()
         return [
@@ -641,67 +604,11 @@ class SessionManager:
 
         State-machine observers are notified too: gating feeds the UI's
         session payload (``permission_mode``) but is not a transition, so
-        a gating flip (``/mode auto``, plan approval with auto, plan start
-        pinning to manual) would otherwise leave the web UI stale.
+        a gating flip (``/mode auto``, plan start pinning to manual) would
+        otherwise leave the web UI stale.
         """
         self._perm_mgr.set_mode(mode)
         self._sm.notify_observers()
-
-    def approve_plan(
-        self, *, plan_id: str,
-        permission_mode: PermissionMode | None = None,
-    ) -> bool:
-        """Approve the plan with *plan_id* and unblock :meth:`process_turn`.
-
-        Answers the ``propose_plan`` pause the same way any tool pause is
-        answered; the loop then runs the approved call.  Returns ``True``
-        only when the answer settled the pause.  When *permission_mode* is
-        given, gating switches to it for an accepted approval, just before
-        execution begins (e.g. "approve with auto accept") — a stale
-        approval must not flip gating.
-        """
-        if self._plan_tool_id is None or plan_id != self._plan_tool_id:
-            return False
-        choice = (
-            PLAN_CHOICE_APPROVE_AUTO
-            if permission_mode is PermissionMode.AUTO
-            else PLAN_CHOICE_APPROVE
-        )
-        accepted = self.agent.answer_tool_call(
-            plan_id, [PromptAnswer(choice=choice)],
-        )
-        if not accepted:
-            return False
-        # Arm execution before the gating flip so observers see the
-        # transition first, then the new permission mode.  No await sits
-        # between the answer and these calls, so the loop cannot resume
-        # in between.
-        self._arm_execution()
-        if permission_mode is not None:
-            self.set_permission_mode(permission_mode)
-        return True
-
-    def reject_plan(self, *, plan_id: str, feedback: str = "") -> bool:
-        """Reject the plan with *plan_id* and unblock :meth:`process_turn`.
-
-        When *feedback* is provided the tool result carries it and the
-        model revises the plan in the same turn.  Otherwise the denied
-        call ends the turn.  Returns ``True`` only when the answer settled
-        the pause; a stale plan id or a turn past the decision returns
-        ``False`` and changes nothing.
-        """
-        if self._plan_tool_id is None or plan_id != self._plan_tool_id:
-            return False
-        answer = (
-            PromptAnswer(choice=PLAN_CHOICE_FEEDBACK, content=feedback)
-            if feedback
-            else PromptAnswer(choice=PLAN_CHOICE_REJECT)
-        )
-        accepted = self.agent.answer_tool_call(plan_id, [answer])
-        if accepted:
-            self._plan_tool_id = None
-            self._proposed_plan = None
-        return accepted
 
     # ------------------------------------------------------------------
     # Internal helpers
@@ -915,55 +822,31 @@ class SessionManager:
         """Idempotently remove ``propose_plan`` after the turn."""
         self._registry.deregister(PROPOSE_PLAN_NAME)
 
-    def _remember_proposal(self, event: ToolCallStart) -> None:
-        """Parse a proposal call's arguments for the PlanProposed event.
-
-        A malformed plan stores ``None``; the loop will fail the call's
-        prompt build and return the error to the model, so no pause — and
-        no PlanProposed — is ever produced for it.
-        """
-        self._plan_tool_id = event.tool_id
-        try:
-            self._proposed_plan = Plan.from_arguments(
-                event.input, plan_id=event.tool_id,
-            )
-        except PlanValidationError:
-            self._proposed_plan = None
-
     def _arm_execution(self) -> None:
         """Switch the turn from planning to execution, once.
 
-        The approve facade calls this before answering the pause, so the
-        mode transition lands before the gating flip.  ``ToolCallEnd``
-        calls it again for an approval answered directly through the
-        agent loop.  Idempotent: a second call finds the turn already
-        executing and does nothing.
-
-        ``propose_plan`` stays registered here: the loop still has to
-        resolve the paused call to run it.  :meth:`_finish_proposal`
-        removes it once the call has completed — before the next request.
+        Called after the approved ``propose_plan`` call completes — a
+        successful result *is* the approval, since the tool only runs when
+        the gate granted it.  The next request then sees the execution
+        tool set and prompt; the loop rebuilds both per request.
+        ``propose_plan`` stays registered until :meth:`_finish_proposal`
+        has resolved the call, and is removed there before the next one.
         """
-        if (
-            self._proposed_plan is None
-            or self._sm.current_mode is not AgentMode.PLAN
-        ):
+        if self._sm.current_mode is not AgentMode.PLAN:
             return
         if not self._sm.transition(AgentMode.EXECUTING):
             return
         if self._ctx is not None:
             self._ctx.set_mode("execute")
         self._activate_todo_tools()
-        self._plan_tool_id = None
-        self._proposed_plan = None
 
     def _finish_proposal(self, event: ToolCallEnd) -> None:
         """Finish the proposal call and hide the tool for execution.
 
-        The tool runs only when the pause was granted, so a successful
-        result *is* the approval.  The facade normally armed execution
-        before answering; this covers an approval answered directly
-        through the loop.  Either way the tool is deregistered only now —
-        the loop needs it registered to resolve and run the call.
+        A denied or feedback-redirected call never runs, so a successful
+        result is the user's approval: arm the execution phase, then drop
+        the tool.  A failure keeps both as they are — the model sees the
+        denial or the correction and decides what to do next.
         """
         if event.result is None or not event.result.success:
             return

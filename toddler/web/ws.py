@@ -61,8 +61,8 @@ def _notice_frame(message: str) -> dict:
 
 def _hello_frame(state: WebAppState) -> dict:
     """Build the ``hello`` frame: session info, transcript replay, and
-    the live busy/paused/plan state so reconnecting tabs resume
-    mid-approval (or mid-question)."""
+    the live busy/paused state so reconnecting tabs resume mid-approval,
+    mid-question, or mid-plan-decision."""
     mgr = state.session_mgr
     session = mgr.session
     conv = mgr.conversation
@@ -82,13 +82,10 @@ def _hello_frame(state: WebAppState) -> dict:
         "conversation": conversation_payload(state.session_mgr),
         "busy": state.runner.busy,
         # The full agent_paused frame — the frontend re-applies it.  An
-        # ask-user pause carries its questions on the prompt, so the
-        # question card survives a reconnect through this one snapshot.
+        # ask-user pause carries its questions on the prompt and a plan
+        # pause its markdown, so each card survives a reconnect through
+        # this one snapshot.
         "paused": state.runner.paused_snapshot,
-        # The pending plan proposal (plan + latest step statuses) — the
-        # frontend re-renders its PlanCard from this instead of losing
-        # the card on reconnect.
-        "plan": state.runner.plan_snapshot,
         # The session's current todo list — live todo_update frames keep
         # it current; this restores it for a reconnecting or new tab.
         "todos": [item.to_dict() for item in state.session_mgr.todos],
@@ -284,34 +281,6 @@ async def _cmd_answer_tool(
             return
         accepted = state.session_mgr.agent.answer_tool_call(tool_id, answers)
     await websocket.send_json(_ack_frame("answer_tool", accepted))
-
-
-async def _cmd_approve_plan(
-    websocket: WebSocket, state: WebAppState, raw: dict,
-) -> None:
-    mode = raw.get("mode", "manual")
-    if mode not in ("manual", "auto"):
-        await _send_error(
-            websocket, "invalid_mode",
-            "mode must be 'manual' or 'auto'.",
-        )
-        return
-    permission_mode = PermissionMode.AUTO if mode == "auto" else PermissionMode.MANUAL
-    accepted = state.session_mgr.approve_plan(
-        plan_id=str(raw.get("plan_id", "")),
-        permission_mode=permission_mode,
-    )
-    await websocket.send_json(_ack_frame("approve_plan", accepted))
-
-
-async def _cmd_reject_plan(
-    websocket: WebSocket, state: WebAppState, raw: dict,
-) -> None:
-    accepted = state.session_mgr.reject_plan(
-        plan_id=str(raw.get("plan_id", "")),
-        feedback=str(raw.get("feedback", "")),
-    )
-    await websocket.send_json(_ack_frame("reject_plan", accepted))
 
 
 async def _cmd_set_mode(
@@ -527,8 +496,6 @@ _COMMANDS: dict[str, Callable] = {
     "turn": _cmd_turn,
     "cancel": _cmd_cancel,
     "answer_tool": _cmd_answer_tool,
-    "approve_plan": _cmd_approve_plan,
-    "reject_plan": _cmd_reject_plan,
     "set_mode": _cmd_set_mode,
     "set_model": _cmd_set_model,
     "set_effort": _cmd_set_effort,

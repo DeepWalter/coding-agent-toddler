@@ -287,16 +287,15 @@ def pause_on_write(file_path: str, content: str = "hello") -> LLMResponse:
 
 
 def propose_plan_response(
-    plan: Plan, *, tool_id: str | None = None,
+    plan: Plan, *, tool_id: str = "plan-1",
 ) -> LLMResponse:
     """A ``propose_plan`` call carrying *plan* as markdown.
 
-    The plan's id becomes the tool call id, so the PlanProposed event and
-    the approve/reject round-trip use one identity.
+    The call id is what the approval pause and its answer share, so a
+    test that distinguishes two proposals gives them different ids.
     """
-    markdown = plan.markdown or plan.format_for_display()
     return tool_use_response(
         "propose_plan",
-        {"title": plan.title, "plan_markdown": markdown},
-        tool_id=tool_id or plan.id,
+        {"title": plan.title, "plan_markdown": plan.markdown},
+        tool_id=tool_id,
     )

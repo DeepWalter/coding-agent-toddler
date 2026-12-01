@@ -182,13 +182,14 @@ class TestHiddenToolNames:
     declaration, read off the catalog — not a name list either of them
     carries."""
 
-    def test_the_session_tools_declare_themselves_invisible(self):
-        """Their effects arrive as frames of their own — the plan card and
-        the todo list — so a row for the call would repeat them."""
+    def test_the_todo_tool_declares_itself_invisible(self):
+        """Its effect arrives as a frame of its own — the todo list — so a
+        row for the call would repeat it.  The plan is the opposite: its
+        call *is* the record, so it draws a card."""
         assert TodoWriteTool.visible is False
-        assert ProposePlanTool.visible is False
+        assert ProposePlanTool.visible is True
         assert "todo_write" in HIDDEN_TOOL_NAMES
-        assert "propose_plan" in HIDDEN_TOOL_NAMES
+        assert "propose_plan" not in HIDDEN_TOOL_NAMES
 
     def test_a_tool_that_declares_nothing_is_drawn(self):
         assert "shell" not in HIDDEN_TOOL_NAMES
@@ -204,10 +205,10 @@ class TestHiddenToolNames:
 
     def test_hidden_is_not_the_same_question_as_not_default(self):
         """Two declarations, two questions: what a session is handed, and
-        what the front-ends draw.  ``propose_plan`` and ``todo_write`` are
-        hidden and not shipped; ``ask_user`` is visible and shipped — the
-        two declarations are independent."""
-        assert set(HIDDEN_TOOL_NAMES) == {"propose_plan", "todo_write"}
+        what the front-ends draw.  ``todo_write`` is hidden and not
+        shipped; ``propose_plan`` is drawn and not shipped; ``ask_user``
+        is drawn and shipped — the declarations are independent."""
+        assert set(HIDDEN_TOOL_NAMES) == {"todo_write"}
         assert set(create_default_registry().list_names()) == BUILTIN_NAMES
 
 

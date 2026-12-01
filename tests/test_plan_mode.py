@@ -10,7 +10,7 @@ from tests.mocks import text_response, tool_use_response
 from toddler.agent.events import (
     AgentCancelled,
     AgentFinished,
-    PlanProposed,
+    AgentPaused,
     TodoUpdate,
     ToolCallEnd,
 )
@@ -24,6 +24,7 @@ from toddler.llm import LLMResponse, Message, MessageBlock, TokenUsage
 from toddler.llm.base import BaseLLMProvider
 from toddler.tools.plan import Plan
 from toddler.tools.policy import Decision, FileScope, Permission, PermissionMode
+from toddler.tools.prompts import PromptAnswer
 
 # ============================================================================
 # Helper — build a Plan with a generated id
@@ -190,25 +191,21 @@ class MockPlanLLMProvider(BaseLLMProvider):
         return "compacted"
 
 
-def _mock_plan(
-    *, plan_id: str = "plan-1", title: str = "Mock Plan",
-) -> Plan:
+def _mock_plan(*, title: str = "Mock Plan") -> Plan:
     return Plan(
-        id=plan_id,
         title=title,
         markdown="## Mock Plan\n\n1. Do the thing.",
     )
 
 
-def _proposal(plan: Plan | None = None) -> LLMResponse:
+def _proposal(
+    plan: Plan | None = None, *, tool_id: str = "plan-1",
+) -> LLMResponse:
     plan = plan or _mock_plan()
     return tool_use_response(
         "propose_plan",
-        {
-            "title": plan.title,
-            "plan_markdown": plan.markdown or plan.format_for_display(),
-        },
-        tool_id=plan.id,
+        {"title": plan.title, "plan_markdown": plan.markdown},
+        tool_id=tool_id,
     )
 
 
@@ -251,31 +248,42 @@ class TestSessionManagerPlanWorkflow:
             events.append(event)
         return events
 
-    async def _until_proposed(self, gen):
-        """Collect events through the first PlanProposed."""
+    async def _until_paused(self, gen):
+        """Collect events through the propose_plan approval pause."""
         events = []
         async for event in gen:
             events.append(event)
-            if isinstance(event, PlanProposed):
+            if isinstance(event, AgentPaused):
                 return events, event
         return events, None
+
+    async def _answer(self, session_mgr, paused, choice: int, text=None):
+        """Answer the plan's gate with *choice* (0 approve, 1 deny,
+        2 feedback)."""
+        return session_mgr.agent.answer_tool_call(
+            paused.tool_id,
+            [PromptAnswer(choice=choice, content=text)],
+        )
 
     @pytest.mark.asyncio
     async def test_simple_execution_path(self, session_mgr):
         events = await self._collect(session_mgr.process_turn("fix a typo"))
-        assert not any(isinstance(e, PlanProposed) for e in events)
+        assert not any(isinstance(e, AgentPaused) for e in events)
         assert len([e for e in events if isinstance(e, AgentFinished)]) == 1
 
     @pytest.mark.asyncio
-    async def test_plan_mode_yields_plan_proposed(self, session_mgr, llm):
+    async def test_plan_mode_pauses_on_an_ordinary_gate(self, session_mgr, llm):
         llm._sequence = [_proposal()]
-        events, proposed = await self._until_proposed(
+        _, paused = await self._until_paused(
             session_mgr.process_turn("refactor the database layer"),
         )
-        assert proposed is not None
-        assert proposed.plan.id == "plan-1"
-        assert proposed.plan.title == "Mock Plan"
-        assert "Do the thing" in proposed.plan.markdown
+        assert paused is not None
+        assert paused.tool_id == "plan-1"
+        assert paused.prompt.title == "Approve this plan?"
+        assert paused.prompt.content == "## Mock Plan\n\n1. Do the thing."
+        assert paused.prompt.content_format == "markdown"
+        assert paused.prompt.description == "Mock Plan"
+        assert len(paused.prompt.choices.data) == 3
         # The proposal is a tool call in the same run — no tool-less
         # proposal request follows it, and todo_write is not offered yet.
         first_tools = {t["function"]["name"] for t in llm.tools_history[0]}
@@ -283,14 +291,12 @@ class TestSessionManagerPlanWorkflow:
         assert "todo_write" not in first_tools
 
     @pytest.mark.asyncio
-    async def test_approve_plan_executes_in_the_same_run(
-        self, session_mgr, llm,
-    ):
+    async def test_approve_executes_in_the_same_run(self, session_mgr, llm):
         llm._sequence = [_proposal(), text_response("Executing plan.")]
         gen = session_mgr.process_turn("refactor the database layer")
-        _, proposed = await self._until_proposed(gen)
-        assert proposed is not None
-        assert session_mgr.approve_plan(plan_id=proposed.plan.id) is True
+        _, paused = await self._until_paused(gen)
+        assert paused is not None
+        assert await self._answer(session_mgr, paused, 0) is True
 
         remaining = await self._collect(gen)
         assert llm.call_count == 2
@@ -320,8 +326,8 @@ class TestSessionManagerPlanWorkflow:
         first.title = "Plan the refactor"
         llm._sequence = [first, text_response("Executing plan.")]
         gen = session_mgr.process_turn("refactor the database layer")
-        _, proposed = await self._until_proposed(gen)
-        assert session_mgr.approve_plan(plan_id=proposed.plan.id) is True
+        _, paused = await self._until_paused(gen)
+        assert await self._answer(session_mgr, paused, 0) is True
         await self._collect(gen)
         assert llm.title_requests == [True, False]
 
@@ -329,54 +335,55 @@ class TestSessionManagerPlanWorkflow:
     async def test_double_approve_is_stale(self, session_mgr, llm):
         llm._sequence = [_proposal(), text_response("Executing plan.")]
         gen = session_mgr.process_turn("refactor the database layer")
-        _, proposed = await self._until_proposed(gen)
-        assert session_mgr.approve_plan(plan_id=proposed.plan.id) is True
-        assert session_mgr.approve_plan(plan_id=proposed.plan.id) is False
+        _, paused = await self._until_paused(gen)
+        assert await self._answer(session_mgr, paused, 0) is True
+        assert await self._answer(session_mgr, paused, 0) is False
         await self._collect(gen)
         assert llm.call_count == 2
 
     @pytest.mark.asyncio
-    async def test_reject_after_approve_is_ignored(self, session_mgr, llm):
+    async def test_deny_after_approve_is_ignored(self, session_mgr, llm):
         llm._sequence = [_proposal(), text_response("Executing plan.")]
         gen = session_mgr.process_turn("refactor the database layer")
-        _, proposed = await self._until_proposed(gen)
-        assert session_mgr.approve_plan(plan_id=proposed.plan.id) is True
-        assert session_mgr.reject_plan(plan_id=proposed.plan.id) is False
+        _, paused = await self._until_paused(gen)
+        assert await self._answer(session_mgr, paused, 0) is True
+        assert await self._answer(session_mgr, paused, 1) is False
         remaining = await self._collect(gen)
         assert len([e for e in remaining if isinstance(e, AgentFinished)]) == 1
 
     @pytest.mark.asyncio
-    async def test_reject_outright_ends_the_turn(self, session_mgr, llm):
+    async def test_deny_outright_ends_the_turn(self, session_mgr, llm):
         llm._sequence = [_proposal()]
         gen = session_mgr.process_turn("refactor the database layer")
-        _, proposed = await self._until_proposed(gen)
-        assert session_mgr.reject_plan(plan_id=proposed.plan.id) is True
+        _, paused = await self._until_paused(gen)
+        assert await self._answer(session_mgr, paused, 1) is True
         remaining = await self._collect(gen)
         finished = [e for e in remaining if isinstance(e, AgentFinished)]
         assert len(finished) == 1
         assert finished[0].stopped is True
+        assert finished[0].reason == "Plan rejected by user."
 
     @pytest.mark.asyncio
-    async def test_reject_with_feedback_reproposes(self, session_mgr, llm):
+    async def test_feedback_reproposes(self, session_mgr, llm):
         llm._sequence = [
-            _proposal(_mock_plan(plan_id="plan-1")),
-            _proposal(_mock_plan(plan_id="plan-2", title="Revised Plan")),
+            _proposal(_mock_plan(), tool_id="plan-1"),
+            _proposal(_mock_plan(title="Revised Plan"), tool_id="plan-2"),
             text_response("Done."),
         ]
         gen = session_mgr.process_turn("refactor the database layer")
-        _, proposed = await self._until_proposed(gen)
-        assert session_mgr.reject_plan(
-            plan_id=proposed.plan.id, feedback="avoid sqlite",
+        _, paused = await self._until_paused(gen)
+        assert await self._answer(
+            session_mgr, paused, 2, "avoid sqlite",
         ) is True
 
         revised = None
         async for event in gen:
-            if isinstance(event, PlanProposed):
+            if isinstance(event, AgentPaused):
                 revised = event
                 break
         assert revised is not None
-        assert revised.plan.id == "plan-2"
-        assert revised.plan.title == "Revised Plan"
+        assert revised.tool_id == "plan-2"
+        assert revised.prompt.description == "Revised Plan"
         assert llm.call_count == 2
         tool_results = [
             block.tool_result_content or ""
@@ -387,30 +394,30 @@ class TestSessionManagerPlanWorkflow:
         ]
         assert any("avoid sqlite" in text for text in tool_results)
 
-        assert session_mgr.approve_plan(plan_id=revised.plan.id) is True
+        assert await self._answer(session_mgr, revised, 0) is True
         remaining = await self._collect(gen)
         assert len([e for e in remaining if isinstance(e, AgentFinished)]) == 1
 
     @pytest.mark.asyncio
     async def test_approve_after_feedback_is_stale(self, session_mgr, llm):
         llm._sequence = [
-            _proposal(_mock_plan(plan_id="plan-1")),
-            _proposal(_mock_plan(plan_id="plan-2")),
+            _proposal(tool_id="plan-1"),
+            _proposal(tool_id="plan-2"),
         ]
         gen = session_mgr.process_turn("refactor the database layer")
-        _, proposed = await self._until_proposed(gen)
-        assert session_mgr.reject_plan(
-            plan_id=proposed.plan.id, feedback="try again",
+        _, paused = await self._until_paused(gen)
+        assert await self._answer(
+            session_mgr, paused, 2, "try again",
         ) is True
-        assert session_mgr.approve_plan(plan_id=proposed.plan.id) is False
+        assert await self._answer(session_mgr, paused, 0) is False
 
         second = None
         async for event in gen:
-            if isinstance(event, PlanProposed):
+            if isinstance(event, AgentPaused):
                 second = event
                 break
         assert second is not None
-        assert second.plan.id == "plan-2"
+        assert second.tool_id == "plan-2"
 
     @pytest.mark.asyncio
     async def test_invalid_plan_returns_a_tool_error(self, session_mgr, llm):
@@ -425,7 +432,7 @@ class TestSessionManagerPlanWorkflow:
         events = await self._collect(
             session_mgr.process_turn("refactor the database layer"),
         )
-        assert not any(isinstance(e, PlanProposed) for e in events)
+        assert not any(isinstance(e, AgentPaused) for e in events)
         ends = [
             e for e in events
             if isinstance(e, ToolCallEnd) and e.tool_name == "propose_plan"
@@ -439,10 +446,10 @@ class TestSessionManagerPlanWorkflow:
     async def test_cancel_at_the_plan_pause(self, session_mgr, llm):
         llm._sequence = [_proposal()]
         gen = session_mgr.process_turn("refactor the database layer")
-        _, proposed = await self._until_proposed(gen)
-        assert proposed is not None
+        _, paused = await self._until_paused(gen)
+        assert paused is not None
         assert session_mgr.agent.answer_tool_call(
-            proposed.plan.id, None,
+            paused.tool_id, None,
         ) is True
         remaining = await self._collect(gen)
         assert any(isinstance(e, AgentCancelled) for e in remaining)
@@ -461,8 +468,8 @@ class TestSessionManagerPlanWorkflow:
             text_response("Done."),
         ]
         gen = session_mgr.process_turn("refactor the database layer")
-        _, proposed = await self._until_proposed(gen)
-        assert session_mgr.approve_plan(plan_id=proposed.plan.id) is True
+        _, paused = await self._until_paused(gen)
+        assert await self._answer(session_mgr, paused, 0) is True
 
         events = await self._collect(gen)
         updates = [e for e in events if isinstance(e, TodoUpdate)]
@@ -473,27 +480,15 @@ class TestSessionManagerPlanWorkflow:
     async def test_plan_entry_pins_manual_gating(self, session_mgr, llm):
         llm._sequence = [_proposal()]
         gen = session_mgr.process_turn("refactor the database layer")
-        await self._until_proposed(gen)
+        await self._until_paused(gen)
         assert session_mgr.permission_mode is PermissionMode.MANUAL
-
-    @pytest.mark.asyncio
-    async def test_approve_with_auto_flips_gating(self, session_mgr, llm):
-        llm._sequence = [_proposal(), text_response("Done.")]
-        gen = session_mgr.process_turn("refactor the database layer")
-        _, proposed = await self._until_proposed(gen)
-        assert session_mgr.approve_plan(
-            plan_id=proposed.plan.id,
-            permission_mode=PermissionMode.AUTO,
-        ) is True
-        await self._collect(gen)
-        assert session_mgr.permission_mode is PermissionMode.AUTO
 
     @pytest.mark.asyncio
     async def test_simple_execution_keeps_auto(self, session_mgr):
         session_mgr.set_permission_mode(PermissionMode.AUTO)
         events = await self._collect(session_mgr.process_turn("fix a typo"))
         assert session_mgr.permission_mode is PermissionMode.AUTO
-        assert not any(isinstance(e, PlanProposed) for e in events)
+        assert not any(isinstance(e, AgentPaused) for e in events)
 
     @pytest.mark.asyncio
     async def test_plan_pending_flag_resets_permission_to_manual(
@@ -503,7 +498,7 @@ class TestSessionManagerPlanWorkflow:
         session_mgr.set_permission_mode(PermissionMode.AUTO)
         session_mgr.state_machine.flag_plan_pending()
         gen = session_mgr.process_turn("make this better")
-        await self._until_proposed(gen)
+        await self._until_paused(gen)
         assert session_mgr.permission_mode is PermissionMode.MANUAL
 
 
@@ -652,13 +647,13 @@ class _ScriptedRenderer:
 
 
 class TestCLIAppPlanApproval:
-    """Drive the CLI's PlanProposed handler end-to-end with a real
+    """Drive the CLI's generic gate handler end-to-end with a real
     session manager.
 
-    Regression coverage for the sync approve_plan() / reject_plan()
-    session manager calls: awaiting them raises TypeError (``bool``/``None``
-    are not awaitable) and crashes the turn, so each decision branch
-    must complete without error.
+    The plan is approved like any other tool call — there is no
+    plan-specific branch left — so these tests pin the shared path: the
+    selected row's index is the answer, and the markdown body is shown
+    before the prompt.
     """
 
     @pytest.fixture
@@ -708,61 +703,58 @@ class TestCLIAppPlanApproval:
         return renderer
 
     @pytest.mark.asyncio
-    async def test_approve_with_manual_executes(self, cli, session_mgr, llm):
-        """approve_with_manual approves the plan and runs execution."""
+    async def test_approve_executes(self, cli, session_mgr, llm):
+        """The approved row runs the tool and execution follows."""
         llm._sequence = [_proposal(), text_response("Executing plan.")]
         renderer = await self._run_plan_turn(
-            cli, ConfirmResult(decision="approve_with_manual"),
+            cli, ConfirmResult(decision="approve", choice_index=0),
         )
 
         assert session_mgr.permission_mode == PermissionMode.MANUAL
         assert llm.call_count == 2
         assert renderer.calls.count("confirm") == 1
-        assert "on_agent_finished" in renderer.calls
-
-    @pytest.mark.asyncio
-    async def test_approve_with_auto_switches_gating(
-        self, cli, session_mgr, llm,
-    ):
-        """approve_with_auto approves the plan and switches gating to AUTO."""
-        llm._sequence = [_proposal(), text_response("Executing plan.")]
-        renderer = await self._run_plan_turn(
-            cli, ConfirmResult(decision="approve_with_auto"),
-        )
-
-        assert session_mgr.permission_mode == PermissionMode.AUTO
-        assert llm.call_count == 2
+        # The turn's opening start() plus the post-approval reset.
+        assert renderer.calls.count("start") == 2
+        assert "on_pause_content" in renderer.calls
         assert "on_agent_finished" in renderer.calls
 
     @pytest.mark.asyncio
     async def test_deny_finishes_turn(self, cli, session_mgr, llm):
-        """deny rejects the plan outright and ends the turn."""
+        """The deny row refuses the call and ends the turn."""
         llm._sequence = [_proposal()]
         renderer = await self._run_plan_turn(
-            cli, ConfirmResult(decision="deny"),
+            cli, ConfirmResult(decision="deny", choice_index=1),
         )
 
         assert llm.call_count == 1
         assert renderer.calls.count("confirm") == 1
+        # The plan stays on screen: a denial resets nothing.
+        assert renderer.calls.count("start") == 1
         assert "on_agent_finished" in renderer.calls
 
     @pytest.mark.asyncio
     async def test_feedback_reproposes_then_approves(
         self, cli, session_mgr, llm,
     ):
-        """feedback re-proposes a plan, which is then approved — confirm()
-        is asked twice."""
+        """The feedback row re-proposes a plan, which is then approved —
+        confirm() is asked twice."""
         llm._sequence = [
-            _proposal(_mock_plan(plan_id="plan-1")),
-            _proposal(_mock_plan(plan_id="plan-2", title="Revised")),
+            _proposal(tool_id="plan-1"),
+            _proposal(_mock_plan(title="Revised"), tool_id="plan-2"),
             text_response("Executing plan."),
         ]
         renderer = await self._run_plan_turn(
             cli,
-            ConfirmResult(decision="feedback", feedback="avoid sqlite"),
-            ConfirmResult(decision="approve_with_manual"),
+            ConfirmResult(
+                decision="feedback", feedback="avoid sqlite",
+                choice_index=2,
+            ),
+            ConfirmResult(decision="approve", choice_index=0),
         )
 
         assert renderer.calls.count("confirm") == 2
+        assert renderer.calls.count("on_pause_content") == 2
+        # Opening start(), the feedback reset, and the approval reset.
+        assert renderer.calls.count("start") == 3
         assert llm.call_count == 3
         assert "on_agent_finished" in renderer.calls

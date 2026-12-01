@@ -9,12 +9,12 @@ Events are serialized once and broadcast into per-connection
 ``asyncio.Queue``s (multi-tab watching works for free); each connection
 drains its own queue in a separate task.
 
-The runner also snapshots ``AgentPaused`` payloads (a pending tool
-approval or an ask-user prompt) and ``PlanProposed`` (a plan awaiting
-approval, plus the latest step statuses as they stream) so reconnecting
-clients can resume either state — both are delivered in ``hello``.  When
-the last watcher leaves with an answer still pending, the turn is
-auto-cancelled: nobody can answer it, so it would hang forever.
+The runner also snapshots ``AgentPaused`` payloads — a pending tool
+approval, an ask-user prompt, or a plan waiting to be approved — so a
+reconnecting client can resume the decision; the snapshot is delivered in
+``hello``.  When the last watcher leaves with an answer still pending,
+the turn is auto-cancelled: nobody can answer it, so it would hang
+forever.
 """
 
 from __future__ import annotations
@@ -31,7 +31,6 @@ from toddler.agent.events import (
     AgentFinished,
     AgentPaused,
     FatalAgentError,
-    PlanProposed,
     ToolCallEnd,
 )
 from toddler.agent.state_machine import AgentStateMachine
@@ -160,15 +159,11 @@ class TurnRunner:
         self._subscribers: dict[int, asyncio.Queue[dict]] = {}
         self._next_queue_id = 0
 
-        # Snapshot of the last AgentPaused frame — a tool gate or a
-        # question prompt.  Delivered to reconnecting clients in hello and
-        # cleared once answered or when the turn ends.
+        # Snapshot of the last AgentPaused frame — a tool gate, a
+        # question prompt, or a plan awaiting approval.  Delivered to
+        # reconnecting clients in hello and cleared once answered or when
+        # the turn ends.
         self._paused_snapshot: dict | None = None
-
-        # Snapshot of the pending PlanProposed frame — a reconnecting or
-        # new tab re-renders its PlanCard from this instead of losing the
-        # card mid-approval.  Cleared when the turn ends.
-        self._plan_snapshot: dict | None = None
 
     # ------------------------------------------------------------------
     # State
@@ -183,11 +178,6 @@ class TurnRunner:
     def paused_snapshot(self) -> dict | None:
         """The pending ``agent_paused`` frame, or *None* when not paused."""
         return self._paused_snapshot
-
-    @property
-    def plan_snapshot(self) -> dict | None:
-        """The pending ``plan_proposed`` snapshot, or *None*."""
-        return self._plan_snapshot
 
     # ------------------------------------------------------------------
     # Subscriptions
@@ -209,10 +199,7 @@ class TurnRunner:
         hang forever.
         """
         self._subscribers.pop(queue_id, None)
-        if not self._subscribers and (
-            self._paused_snapshot is not None
-            or self._plan_snapshot is not None
-        ):
+        if not self._subscribers and self._paused_snapshot is not None:
             logger.info("Last watcher left a pending turn — cancelling.")
             self.cancel()
 
@@ -337,14 +324,10 @@ class TurnRunner:
                     continue
                 if isinstance(event, AgentPaused):
                     self._paused_snapshot = frame
-                elif isinstance(event, PlanProposed):
-                    # Snapshot for reconnecters: the plan document only.
-                    self._plan_snapshot = {"plan": frame["plan"]}
                 elif isinstance(event, (
                     AgentFinished, AgentCancelled, FatalAgentError,
                 )):
                     self._paused_snapshot = None
-                    self._plan_snapshot = None
                 self.broadcast(frame)
         except asyncio.CancelledError:
             # A cancelled turn leaves the machine mid-plan (exploring,
@@ -379,6 +362,5 @@ class TurnRunner:
                 await gen.aclose()
             self._gen = None
             self._paused_snapshot = None
-            self._plan_snapshot = None
             self.broadcast({"type": "state", "busy": False})
             self._lock.release()

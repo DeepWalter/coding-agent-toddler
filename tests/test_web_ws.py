@@ -116,7 +116,6 @@ def _collect_until(ws, wanted: str, max_frames: int = 100) -> list[dict]:
 
 def _plan() -> Plan:
     return Plan(
-        id="plan-1",
         title="Refactor thing",
         markdown=(
             "## Plan: Refactor thing\n\n"
@@ -293,6 +292,7 @@ class TestBusyRejection:
                         },
                     ],
                 },
+                "content_format": "plain",
             }
 
             ws.send_json({"cmd": "turn", "input": "second turn"})
@@ -905,22 +905,27 @@ class TestPlanFlow:
                 "input": "refactor thing",
                 "force_plan": True,
             })
-            proposed = _wait_for(ws, "plan_proposed")
-            assert proposed["plan"]["id"] == "plan-1"
-            assert proposed["plan"]["title"] == "Refactor thing"
-            assert proposed["plan"]["markdown"].startswith(
-                "## Plan: Refactor thing"
-            )
+            paused = _wait_for(ws, "agent_paused")
+            assert paused["tool_id"] == "plan-1"
+            prompt = paused["prompt"]
+            assert prompt["title"] == "Approve this plan?"
+            assert prompt["description"] == "Refactor thing"
+            assert prompt["content"].startswith("## Plan: Refactor thing")
+            assert prompt["content_format"] == "markdown"
+            # The plan asks with the ordinary gate rows.
+            assert [row["level"] for row in prompt["choices"]["data"]] == [
+                "approve", "deny", "feedback",
+            ]
 
             ws.send_json({
-                "cmd": "approve_plan",
-                "plan_id": "plan-1",
-                "mode": "manual",
+                "cmd": "answer_tool",
+                "tool_id": "plan-1",
+                "answers": [{"choice": 0}],
             })
             ack = _wait_for(ws, "ack")
             assert ack == {
                 "type": "ack",
-                "cmd": "approve_plan",
+                "cmd": "answer_tool",
                 "accepted": True,
             }
 
@@ -948,11 +953,11 @@ class TestPlanFlow:
             assert info["session"]["mode_label"] == "PLAN"
             assert info["session"]["gating_editable"] is False
 
-            _wait_for(ws, "plan_proposed")
+            _wait_for(ws, "agent_paused")
             ws.send_json({
-                "cmd": "approve_plan",
-                "plan_id": "plan-1",
-                "mode": "manual",
+                "cmd": "answer_tool",
+                "tool_id": "plan-1",
+                "answers": [{"choice": 0}],
             })
             _wait_for(ws, "ack")
             _wait_for(ws, "agent_finished")
@@ -961,39 +966,6 @@ class TestPlanFlow:
             info = _wait_for(ws, "session_info")
             assert info["session"]["mode_label"] == "MANUAL"
             assert info["session"]["gating_editable"] is True
-
-    def test_approve_with_auto_broadcasts_gating_flip(self, tmp_path):
-        """Approve-with-auto flips the pill to auto — gating changes are
-        not state-machine transitions, so the runner pushes them too."""
-        llm = make_mock_llm(
-            propose_plan_response(_plan()),
-            text_response("Executing plan."),
-        )
-        app = _app(tmp_path, llm)
-        with TestClient(app) as client, client.websocket_connect("/ws") as ws:
-            ws.receive_json()  # hello
-            ws.send_json({
-                "cmd": "turn",
-                "input": "refactor thing",
-                "force_plan": True,
-            })
-            _wait_for(ws, "plan_proposed")
-            ws.send_json({
-                "cmd": "approve_plan",
-                "plan_id": "plan-1",
-                "mode": "auto",
-            })
-            _wait_for(ws, "ack")
-            # Approval broadcasts twice (transition, then the gating
-            # flip) — drain until the pill reads auto.
-            info = _wait_for(ws, "session_info")
-            while info["session"]["permission_mode"] != "auto":
-                info = _wait_for(ws, "session_info")
-            # Approval moves the turn to ordinary EXECUTING, so the pill
-            # reads the gating label, not PLAN.
-            assert info["session"]["mode_label"] == "AUTO"
-            assert info["session"]["gating_editable"] is True
-            _wait_for(ws, "agent_finished")
 
     def test_cancel_plan_turn_unfreezes_pill(self, tmp_path):
         """Cancelling a plan turn resets the machine to IDLE, so the
@@ -1013,7 +985,7 @@ class TestPlanFlow:
             info = _wait_for(ws, "session_info")
             assert info["session"]["mode_label"] == "PLAN"
             assert info["session"]["gating_editable"] is False
-            _wait_for(ws, "plan_proposed")
+            _wait_for(ws, "agent_paused")
 
             ws.send_json({"cmd": "cancel"})
             # Any order: the ack, the reset's session_info (the machine
@@ -1048,7 +1020,7 @@ class TestPlanFlow:
                 "input": "refactor thing",
                 "force_plan": True,
             })
-            _wait_for(ws, "plan_proposed")
+            _wait_for(ws, "agent_paused")
 
             ws.send_json({"cmd": "cancel"})
             _wait_for(ws, "ack")
@@ -1151,17 +1123,17 @@ class TestPlanFlow:
                 "input": "refactor thing",
                 "force_plan": True,
             })
-            _wait_for(ws, "plan_proposed")
+            _wait_for(ws, "agent_paused")
 
             ws.send_json({
-                "cmd": "reject_plan",
-                "plan_id": "plan-1",
-                "feedback": "",
+                "cmd": "answer_tool",
+                "tool_id": "plan-1",
+                "answers": [{"choice": 1}],
             })
             ack = _wait_for(ws, "ack")
             assert ack == {
                 "type": "ack",
-                "cmd": "reject_plan",
+                "cmd": "answer_tool",
                 "accepted": True,
             }
 
@@ -1171,23 +1143,9 @@ class TestPlanFlow:
             # before another LLM call.
             assert llm.call_count == 1
 
-    def test_approve_plan_invalid_mode(self, tmp_path):
-        llm = make_mock_llm(text_response("Hi"))
-        app = _app(tmp_path, llm)
-        with TestClient(app) as client, client.websocket_connect("/ws") as ws:
-            ws.receive_json()  # hello
-            ws.send_json({
-                "cmd": "approve_plan",
-                "plan_id": "plan-1",
-                "mode": "nope",
-            })
-            error = ws.receive_json()
-            assert error["type"] == "error"
-            assert error["code"] == "invalid_mode"
-
 
 # ============================================================================
-# Plan reconnect: a pending plan survives in hello
+# Plan reconnect: a pending plan approval survives in hello
 # ============================================================================
 
 
@@ -1204,32 +1162,33 @@ class TestPlanReconnect:
                 "input": "refactor thing",
                 "force_plan": True,
             })
-            _wait_for(watcher, "plan_proposed")
+            _wait_for(watcher, "agent_paused")
 
             # A second tab connects while the plan waits for approval:
-            # hello carries the proposal so the PlanCard isn't lost.
+            # hello carries the pause, whose prompt holds the document.
             with client.websocket_connect("/ws") as tab2:
                 hello2 = tab2.receive_json()
                 assert hello2["busy"] is True
-                assert hello2["paused"] is None
-                assert hello2["plan"]["plan"]["id"] == "plan-1"
-                # The replayed plan carries the document markdown too, so
-                # the title line a fresh tab renders is clickable.
-                assert hello2["plan"]["plan"]["markdown"].startswith(
+                assert hello2["paused"]["type"] == "agent_paused"
+                assert hello2["paused"]["tool_id"] == "plan-1"
+                assert hello2["paused"]["prompt"]["content_format"] == (
+                    "markdown"
+                )
+                assert hello2["paused"]["prompt"]["content"].startswith(
                     "## Plan: "
                 )
                 # The pill is frozen while the plan awaits approval.
                 assert hello2["session"]["gating_editable"] is False
 
                 tab2.send_json({
-                    "cmd": "approve_plan",
-                    "plan_id": "plan-1",
-                    "mode": "manual",
+                    "cmd": "answer_tool",
+                    "tool_id": "plan-1",
+                    "answers": [{"choice": 0}],
                 })
                 ack = _wait_for(tab2, "ack")
                 assert ack == {
                     "type": "ack",
-                    "cmd": "approve_plan",
+                    "cmd": "answer_tool",
                     "accepted": True,
                 }
 
@@ -1259,11 +1218,11 @@ class TestPlanReconnect:
                 "input": "refactor thing",
                 "force_plan": True,
             })
-            _wait_for(watcher, "plan_proposed")
+            _wait_for(watcher, "agent_paused")
             watcher.send_json({
-                "cmd": "approve_plan",
-                "plan_id": "plan-1",
-                "mode": "manual",
+                "cmd": "answer_tool",
+                "tool_id": "plan-1",
+                "answers": [{"choice": 0}],
             })
             # Execution: todo_write (READ — no pause under MANUAL) lands
             # the current list; the write step then parks the turn.
@@ -1273,13 +1232,12 @@ class TestPlanReconnect:
             with client.websocket_connect("/ws") as tab2:
                 hello2 = tab2.receive_json()
                 assert hello2["busy"] is True
-                assert hello2["plan"]["plan"]["id"] == "plan-1"
                 assert hello2["todos"] == [{
                     "content": "First thing",
                     "status": "in_progress",
                 }]
-                # The card is decided (work running) — and the paused
-                # write tool is still answerable from the new tab.
+                # The paused write tool is still answerable from the new
+                # tab.
                 assert hello2["paused"]["type"] == "agent_paused"
 
                 tab2.send_json({
@@ -1303,12 +1261,12 @@ class TestPlanReconnect:
                     "input": "refactor thing",
                     "force_plan": True,
                 })
-                _wait_for(ws, "plan_proposed")
+                _wait_for(ws, "agent_paused")
                 # Exit the context without answering — the stranded plan
                 # approval must not hang forever.
             state = client.app.state.web
             _wait_until(lambda: not state.runner.busy)
-            assert state.runner.plan_snapshot is None
+            assert state.runner.paused_snapshot is None
 
 
 # ============================================================================
@@ -1940,7 +1898,7 @@ class TestSimpleCommands:
                 "input": "refactor thing",
                 "force_plan": True,
             })
-            _wait_for(ws, "plan_proposed")
+            _wait_for(ws, "agent_paused")
 
             ws.send_json({"cmd": "set_mode", "mode": "auto"})
             error = ws.receive_json()
@@ -1953,7 +1911,9 @@ class TestSimpleCommands:
             assert mgr.permission_mode.value == "manual"
 
             ws.send_json({
-                "cmd": "reject_plan", "plan_id": "plan-1", "feedback": "",
+                "cmd": "answer_tool",
+                "tool_id": "plan-1",
+                "answers": [{"choice": 1}],
             })
             _wait_for(ws, "agent_finished")
 

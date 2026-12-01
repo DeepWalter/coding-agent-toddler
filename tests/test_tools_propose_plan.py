@@ -30,36 +30,33 @@ def test_from_arguments_builds_a_markdown_plan():
             "title": "  Fix   auth ",
             "plan_markdown": "\n## Plan\n\nDo the thing.\n",
         },
-        plan_id="call-1",
     )
-    assert plan.id == "call-1"
     assert plan.title == "Fix auth"
     assert plan.markdown == "## Plan\n\nDo the thing."
-    assert plan.format_for_display() == plan.markdown
 
 
 def test_from_arguments_rejects_an_empty_title():
     with pytest.raises(PlanValidationError, match="title"):
         Plan.from_arguments(
-            {"title": "  ", "plan_markdown": "# Body"}, plan_id="c",
+            {"title": "  ", "plan_markdown": "# Body"},
         )
 
 
 def test_from_arguments_rejects_an_empty_plan():
     with pytest.raises(PlanValidationError, match="plan_markdown"):
         Plan.from_arguments(
-            {"title": "T", "plan_markdown": "   "}, plan_id="c",
+            {"title": "T", "plan_markdown": "   "},
         )
 
 
 def test_from_arguments_rejects_non_string_values():
     with pytest.raises(PlanValidationError, match="title"):
         Plan.from_arguments(
-            {"title": 3, "plan_markdown": "# Body"}, plan_id="c",
+            {"title": 3, "plan_markdown": "# Body"},
         )
     with pytest.raises(PlanValidationError, match="plan_markdown"):
         Plan.from_arguments(
-            {"title": "T", "plan_markdown": None}, plan_id="c",
+            {"title": "T", "plan_markdown": None},
         )
 
 
@@ -74,17 +71,18 @@ def test_the_call_carries_title_and_markdown_only():
     assert set(schema["properties"]) == {"title", "plan_markdown"}
 
 
-def test_the_prompt_carries_the_plan_and_four_choices():
+def test_the_prompt_carries_the_plan_as_markdown():
     prompt = _tool().build_call_prompt(
         title="Fix auth", plan_markdown="# Plan\n\nDo it.",
     )
     assert prompt.title == "Approve this plan?"
     assert prompt.content == "# Plan\n\nDo it."
+    assert prompt.content_format == "markdown"
     assert prompt.description == "Fix auth"
+    # The plan asks the same question every ordinary gate does — no
+    # plan-specific rows.
     assert prompt.choices.type is ChoiceType.SINGLE
-    rows = prompt.choices.data
-    assert [row.level for row in rows] == [
-        ChoiceLevel.APPROVE,
+    assert [row.level for row in prompt.choices.data] == [
         ChoiceLevel.APPROVE,
         ChoiceLevel.DENY,
         ChoiceLevel.FEEDBACK,
@@ -104,12 +102,12 @@ def test_an_invalid_plan_never_builds_a_card():
 # ---------------------------------------------------------------------------
 
 
-def test_the_tool_is_interactive_and_hidden():
+def test_the_tool_is_interactive_and_drawn():
     tool = _tool()
     assert tool.permission is Permission.INTERACT
-    assert tool.visible is False
+    assert tool.visible is True
     assert tool.in_default_registry is False
-    assert PROPOSE_PLAN_NAME in HIDDEN_TOOL_NAMES
+    assert PROPOSE_PLAN_NAME not in HIDDEN_TOOL_NAMES
 
 
 @pytest.mark.asyncio

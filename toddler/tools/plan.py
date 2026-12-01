@@ -11,30 +11,16 @@ from dataclasses import dataclass
 
 from toddler.tools.base import BaseTool, ToolResult
 from toddler.tools.policy import Permission
-from toddler.tools.prompts import (
-    ChoiceLevel,
-    ChoiceType,
-    PromptChoice,
-    PromptChoices,
-)
+from toddler.tools.prompts import ContentFormat
 from toddler.tools.registry import TOOL_CATALOG
 
 __all__ = [
-    "PLAN_CHOICE_APPROVE", "PLAN_CHOICE_APPROVE_AUTO",
-    "PLAN_CHOICE_FEEDBACK", "PLAN_CHOICE_REJECT",
     "PROPOSE_PLAN_NAME",
     "Plan", "PlanValidationError", "ProposePlanTool",
 ]
 
 #: Name of the plan-proposal tool.
 PROPOSE_PLAN_NAME = "propose_plan"
-
-#: Row indices of the plan approval pause.  The session facade answers
-#: with one of these; the tool itself consumes none of them.
-PLAN_CHOICE_APPROVE = 0
-PLAN_CHOICE_APPROVE_AUTO = 1
-PLAN_CHOICE_REJECT = 2
-PLAN_CHOICE_FEEDBACK = 3
 
 
 class PlanValidationError(ValueError):
@@ -49,8 +35,8 @@ class PlanValidationError(ValueError):
 def _single_line(text: str) -> str:
     """Collapse whitespace and newlines in *text* to single spaces.
 
-    The title renders as a one-line label in the plan card and the plan
-    line, so a multi-line value would break both.
+    The title renders as a one-line label in the card and the plan line,
+    so a multi-line value would break both.
     """
     return " ".join(text.split())
 
@@ -61,22 +47,17 @@ class Plan:
 
     Parameters
     ----------
-    id:
-        Plan identity — the tool call id, assigned when the session parses
-        the proposal, so the approval round-trip uses the loop's own
-        staleness check.
     title:
         Short title for the card and the tab.
     markdown:
         The plan body, written for the user to read.
     """
 
-    id: str
     title: str
     markdown: str
 
     @classmethod
-    def from_arguments(cls, parameters: dict, *, plan_id: str) -> Plan:
+    def from_arguments(cls, parameters: dict) -> Plan:
         """Build a plan from a ``propose_plan`` call's arguments.
 
         Raises :class:`PlanValidationError` for a plan the user cannot
@@ -91,25 +72,19 @@ class Plan:
                 "plan_markdown must be a non-empty string."
             )
         return cls(
-            id=plan_id,
             title=_single_line(raw_title),
             markdown=markdown.strip(),
         )
-
-    def format_for_display(self) -> str:
-        """Return the plan body for display."""
-        return self.markdown
 
 
 @TOOL_CATALOG.register()
 class ProposePlanTool(BaseTool):
     """Present a markdown plan for the user to approve.
 
-    ``INTERACT``: the loop pauses on the call and the session translates
-    the pause into a ``PlanProposed`` event.  The call runs only when the
-    user approves it; its result tells the model to execute the plan and
-    keep a todo list.  Hidden from tool cards, and registered for plan
-    turns only.
+    ``INTERACT``: the loop pauses on the call with an ordinary approval
+    gate, and the plan markdown rides the prompt's content.  The call runs
+    only when the user approves it; its result tells the model to execute
+    the plan and keep a todo list.  Registered for plan turns only.
     """
 
     name = PROPOSE_PLAN_NAME
@@ -144,9 +119,6 @@ class ProposePlanTool(BaseTool):
     #: param.
     require_description_parameter = False
 
-    #: PlanProposed is the display; a card for the call would repeat it.
-    visible = False
-
     #: Registered for plan turns by the session, never handed to every
     #: session.
     in_default_registry = False
@@ -162,32 +134,15 @@ class ProposePlanTool(BaseTool):
 
     def _prompt_content(self, **kwargs) -> str | None:
         """The plan itself — the card's body."""
-        return Plan.from_arguments(kwargs, plan_id="").markdown
+        return Plan.from_arguments(kwargs).markdown
+
+    def _prompt_content_format(self, **kwargs) -> ContentFormat:  # noqa: ARG002
+        """The plan is a document to read, not a command to run."""
+        return "markdown"
 
     def _prompt_description(self, **kwargs) -> str | None:
         """The plan's short title, for the card's one-line summary."""
-        return Plan.from_arguments(kwargs, plan_id="").title
-
-    def _prompt_choices(self, **kwargs) -> PromptChoices:
-        """Validate the plan before the card is shown.
-
-        A malformed plan must go back to the model as a failed call, not
-        reach the user as an unreadable card.
-        """
-        Plan.from_arguments(kwargs, plan_id="")
-        return PromptChoices(
-            type=ChoiceType.SINGLE,
-            data=(
-                PromptChoice("Approve", ChoiceLevel.APPROVE),
-                PromptChoice(
-                    "Approve and run automatic", ChoiceLevel.APPROVE,
-                ),
-                PromptChoice("Reject", ChoiceLevel.DENY),
-                PromptChoice(
-                    "Tell Toddler what to change", ChoiceLevel.FEEDBACK,
-                ),
-            ),
-        )
+        return Plan.from_arguments(kwargs).title
 
     async def execute(
         self, title: object, plan_markdown: object,
@@ -200,7 +155,6 @@ class ProposePlanTool(BaseTool):
         try:
             plan = Plan.from_arguments(
                 {"title": title, "plan_markdown": plan_markdown},
-                plan_id="",
             )
         except PlanValidationError as exc:
             return ToolResult(

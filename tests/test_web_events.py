@@ -11,7 +11,6 @@ from toddler.agent.events import (
     AgentPaused,
     ContentDelta,
     FatalAgentError,
-    PlanProposed,
     ReasoningDelta,
     RecoverableAgentError,
     TodoUpdate,
@@ -22,7 +21,6 @@ from toddler.agent.events import (
 from toddler.llm import TokenUsage
 from toddler.llm.messages import Message, MessageBlock
 from toddler.tools.base import ToolResult
-from toddler.tools.plan import Plan
 from toddler.tools.prompts import (
     ChoiceType,
     PromptChoices,
@@ -33,7 +31,6 @@ from toddler.tools.prompts import (
 from toddler.tools.todo import TodoItem, TodoStatus
 from toddler.web.events import (
     serialize_event,
-    serialize_plan,
     serialize_token_usage,
     serialize_tool_result,
     serialize_transcript,
@@ -54,14 +51,6 @@ def _question() -> Question:
             QuestionChoice("Redis", "Shared storage."),
             QuestionChoice("Other", "", takes_input=True),
         ),
-    )
-
-
-def _plan() -> Plan:
-    return Plan(
-        id="plan-1",
-        title="Refactor thing",
-        markdown="## Plan: Refactor thing\n\n1. Read the code\n2. Edit",
     )
 
 
@@ -293,19 +282,6 @@ class TestSerializeEvent:
             ),
         ), ROOT) is None
 
-    def test_plan_proposed(self):
-        plan = _plan()
-        frame = serialize_event(PlanProposed(plan=plan), ROOT)
-        assert frame == {
-            "type": "plan_proposed",
-            "plan": serialize_plan(plan),
-        }
-        assert frame["plan"] == {
-            "id": "plan-1",
-            "title": "Refactor thing",
-            "markdown": "## Plan: Refactor thing\n\n1. Read the code\n2. Edit",
-        }
-
     def test_todo_update(self):
         frame = serialize_event(TodoUpdate(items=(
             TodoItem("Read the code", TodoStatus.IN_PROGRESS),
@@ -344,6 +320,7 @@ class TestSerializeEvent:
                         },
                     ],
                 },
+                "content_format": "plain",
             },
         }
 
@@ -370,6 +347,7 @@ class TestSerializeEvent:
                         },
                     ],
                 },
+                "content_format": "plain",
             },
         }
 
@@ -398,6 +376,7 @@ class TestSerializeEvent:
                     "type": "question",
                     "data": [question.to_dict()],
                 },
+                "content_format": "plain",
             },
         }
 
@@ -781,15 +760,7 @@ class TestSerializeTranscript:
 
 
 class TestSerializePayloads:
-    """Explicit field maps for Plan, ToolResult, TokenUsage."""
-
-    def test_serialize_plan_maps_every_field(self):
-        plan = _plan()
-        assert serialize_plan(plan) == {
-            "id": "plan-1",
-            "title": "Refactor thing",
-            "markdown": "## Plan: Refactor thing\n\n1. Read the code\n2. Edit",
-        }
+    """Explicit field maps for ToolResult and TokenUsage."""
 
     def test_serialize_tool_result_with_error(self):
         result = ToolResult(
