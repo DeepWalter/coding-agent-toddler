@@ -55,14 +55,6 @@ CHECKPOINT_BASE_DIR = "checkpoints"
 # --- Checkpoints ---
 CHECKPOINT_KEEP_LATEST = 50
 
-# --- Plan Mode ---
-PLAN_MODE_COMPLEXITY_KEYWORDS = [
-    "refactor", "implement", "redesign", "restructure",
-    "migrate", "overhaul", "rewrite", "rearchitect",
-]
-PLAN_MODE_MIN_WORDS = 200
-PLAN_MODE_MULTI_FILE_INDICATORS = ["across", "multiple files", "and also"]
-
 # --- Shell ---
 SHELL_DEFAULT_TIMEOUT = 60  # seconds
 SHELL_MAX_TIMEOUT = 300
