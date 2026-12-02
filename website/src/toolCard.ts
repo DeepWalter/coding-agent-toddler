@@ -114,6 +114,9 @@ const CARDS = new Map<string, CardSpec>([
     path: { param: 'file_path' },
     diff: { oldParam: 'old_string', newParam: 'new_string' },
   }],
+  // The model's own switch from executing into plan mode.  The call takes
+  // no arguments; its ack — the research contract — is the one OUT row.
+  ['enter_plan_mode', { name: 'EnterPlanMode' }],
   // A plan call is its own record: the body is the document the user was
   // asked to approve, and the heading names it by its title.  The ack that
   // says "execute it" is not user-facing, so a success adds no OUT row.
