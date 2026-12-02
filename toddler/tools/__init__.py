@@ -13,7 +13,12 @@ from toddler.tools.executor import (
 )
 from toddler.tools.files import EditFile, ReadFile, WriteFile
 from toddler.tools.git import GitBranch, GitCommit, GitDiff, GitLog, GitStatus
-from toddler.tools.plan import Plan, ProposePlanTool
+from toddler.tools.plan import (
+    ENTER_PLAN_MODE_NAME,
+    EnterPlanModeTool,
+    Plan,
+    ProposePlanTool,
+)
 from toddler.tools.policy import (
     Decision,
     FileScope,
@@ -79,6 +84,8 @@ __all__ = [
     # Shell
     "Shell",
     # Plan
+    "ENTER_PLAN_MODE_NAME",
+    "EnterPlanModeTool",
     "Plan",
     "ProposePlanTool",
     # Questions

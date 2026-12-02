@@ -7,7 +7,7 @@ import pytest
 
 from toddler.tools import HIDDEN_TOOL_NAMES, create_default_registry
 from toddler.tools.base import BaseTool, ToolResult
-from toddler.tools.plan import ProposePlanTool
+from toddler.tools.plan import EnterPlanModeTool, ProposePlanTool
 from toddler.tools.registry import TOOL_CATALOG, ToolRegistry
 from toddler.tools.todo import TodoWriteTool
 
@@ -25,7 +25,9 @@ BUILTIN_NAMES = {
 
 #: What registers itself at import time — the default tools plus the ones a
 #: session arms for a phase of its own.
-CATALOG_NAMES = BUILTIN_NAMES | {"propose_plan", "todo_write"}
+CATALOG_NAMES = BUILTIN_NAMES | {
+    "enter_plan_mode", "propose_plan", "todo_write",
+}
 
 
 class EchoTool(BaseTool):
@@ -230,6 +232,7 @@ class TestDefaultRegistry:
 
     def test_a_session_only_tool_is_filtered_out(self):
         for tool_class, name in (
+            (EnterPlanModeTool, "enter_plan_mode"),
             (ProposePlanTool, "propose_plan"),
             (TodoWriteTool, "todo_write"),
         ):

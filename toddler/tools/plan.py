@@ -1,8 +1,10 @@
-"""Plan models and the ``propose_plan`` tool.
+"""Plan models and the plan-mode tools.
 
-The plan is markdown: the tool's arguments carry a short title and the
-plan body, and the session presents it for the user's decision.  Progress
-during execution is the general todo list, not part of the plan.
+The plan is markdown: the ``propose_plan`` tool's arguments carry a short
+title and the plan body, and the session presents it for the user's
+decision.  ``enter_plan_mode`` switches a running execution turn into the
+research phase that ends in that decision.  Progress during execution is
+the general todo list, not part of the plan.
 """
 
 from __future__ import annotations
@@ -15,9 +17,14 @@ from toddler.tools.prompts import ContentFormat
 from toddler.tools.registry import TOOL_CATALOG
 
 __all__ = [
+    "ENTER_PLAN_MODE_NAME",
     "PROPOSE_PLAN_NAME",
+    "EnterPlanModeTool",
     "Plan", "PlanValidationError", "ProposePlanTool",
 ]
+
+#: Name of the plan-mode activation tool.
+ENTER_PLAN_MODE_NAME = "enter_plan_mode"
 
 #: Name of the plan-proposal tool.
 PROPOSE_PLAN_NAME = "propose_plan"
@@ -74,6 +81,54 @@ class Plan:
         return cls(
             title=_single_line(raw_title),
             markdown=markdown.strip(),
+        )
+
+
+@TOOL_CATALOG.register()
+class EnterPlanModeTool(BaseTool):
+    """Switch a running execution turn into plan mode.
+
+    ``READ`` and drawn: the call runs immediately and reads as an ordinary
+    tool row, since switching the turn is the model's own move — the
+    user's decision point stays the later ``propose_plan`` gate.  The
+    session arms it for the turn's initial ``EXECUTING`` phase only; a
+    successful call swaps the turn into ``PLAN``.
+    """
+
+    name = ENTER_PLAN_MODE_NAME
+    description = (
+        "Switch this turn into plan mode: research the codebase and present "
+        "a plan with propose_plan for the user's approval instead of making "
+        "changes. Use when a task turns out to be larger than it first "
+        "looked — multiple files, design decisions, or unclear requirements. "
+        "Call it on its own, before editing."
+    )
+    parameters = {"type": "object", "properties": {}}
+
+    #: Armed by the session for the initial EXECUTING phase, never handed
+    #: to every session.
+    in_default_registry = False
+
+    #: The call takes no arguments — the model's rationale is the prose
+    #: around it, not a schema field.
+    require_description_parameter = False
+
+    @property
+    def permission(self) -> Permission:
+        """The switch is the model's own move; the plan gate is the
+        user's decision."""
+        return Permission.READ
+
+    async def execute(self) -> ToolResult:
+        """Return the research-phase contract the model reads next."""
+        return ToolResult(
+            tool_name=self.name,
+            success=True,
+            output=(
+                "Plan mode is active. Do not make changes. Research with the "
+                "read/search tools; when you have enough context, call "
+                "propose_plan with the complete plan for the user's approval."
+            ),
         )
 
 

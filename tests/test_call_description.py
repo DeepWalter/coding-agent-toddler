@@ -25,7 +25,7 @@ from toddler.tools.base import (
 )
 from toddler.tools.executor import ToolExecutor
 from toddler.tools.files import ReadFile
-from toddler.tools.plan import ProposePlanTool
+from toddler.tools.plan import EnterPlanModeTool, ProposePlanTool
 from toddler.tools.policy import Permission
 from toddler.tools.registry import ToolRegistry
 from toddler.tools.shell import Shell
@@ -35,12 +35,13 @@ from toddler.tools.todo import TODO_WRITE_USAGE, TodoState, TodoWriteTool
 def _every_tool() -> list[BaseTool]:
     """Every tool the agent can offer.
 
-    The registry factory covers the built-ins; ``propose_plan`` and
-    ``todo_write`` are registered outside it, by the session, for a plan
-    turn or an execution phase.
+    The registry factory covers the built-ins; ``propose_plan``,
+    ``enter_plan_mode`` and ``todo_write`` are registered outside it, by
+    the session, for a plan turn or an execution phase.
     """
     return [
         *create_default_registry().list_all(),
+        EnterPlanModeTool(),
         ProposePlanTool(),
         TodoWriteTool(TodoState()),
     ]
@@ -175,8 +176,8 @@ class TestOptOut:
         opts out is a decision, not a default, so one that stops doing so
         has to fail here rather than in the model's schema."""
         assert {t.name for t in _opted_out_tools()} == {
-            "read_file", "write_file", "edit_file", "propose_plan",
-            "todo_write", "ask_user",
+            "read_file", "write_file", "edit_file", "enter_plan_mode",
+            "propose_plan", "todo_write", "ask_user",
         }
 
     def test_no_description_property_is_injected(self):
