@@ -651,16 +651,22 @@ if _TEST == "cli":
                         ),
                     )
                 if results == 2:
-                    return _DummyStream._chunks_for_todo([
-                        (
-                            "Run dummy step 1 and report its output",
-                            "completed",
+                    return _DummyStream._chunks_for_todo(
+                        [
+                            (
+                                "Run dummy step 1 and report its output",
+                                "completed",
+                            ),
+                            (
+                                "Run dummy step 2 and report its output",
+                                "completed",
+                            ),
+                        ],
+                        text=(
+                            "[step-2] Dummy step 2 work output — the "
+                            "canned text for this step.\n\n"
                         ),
-                        (
-                            "Run dummy step 2 and report its output",
-                            "completed",
-                        ),
-                    ])
+                    )
                 if results == 3:
                     blocks: list[tuple[str, str | None]] = [
                         (
