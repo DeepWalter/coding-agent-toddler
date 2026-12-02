@@ -455,10 +455,12 @@ class SessionManager:
     ) -> AsyncIterator[AgentEvent]:
         """Run one complete agent turn — user input through to finish.
 
-        Classification happens here so the full state-machine lifecycle is
-        visible in one place.  Complex requests run the plan loop inside the
-        same agent run: explore, call ``propose_plan``, wait for the user's
-        decision, then execute.  Simple requests go straight to execution.
+        Mode selection happens here so the full state-machine lifecycle is
+        visible in one place.  A turn runs the plan loop inside the same
+        agent run when the user asked for it (``--plan`` / ``/plan``) or
+        the model enters plan mode: explore, call ``propose_plan``, wait
+        for the user's decision, then execute.  Other turns go straight to
+        execution.
 
         Yields :class:`AgentEvent` objects for the CLI to render.  The loop
         always ends with a terminal event (:class:`AgentFinished`,
@@ -488,11 +490,9 @@ class SessionManager:
             title_baseline = self._conv.title
             request_title = True
 
-        # --- Classify ---
+        # --- Choose the turn's starting mode ---
         self._sm.reset()
-        self._sm.classify_and_transition(
-            user_input, force_plan=force_plan,
-        )
+        self._sm.begin_turn(force_plan=force_plan)
 
         # --- Collect prior conversation summaries ---
         prior_titles = self._get_prior_titles()

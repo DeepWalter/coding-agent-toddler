@@ -1,9 +1,9 @@
-"""Agent state machine — mode management and complexity heuristic.
+"""Agent state machine — mode management for a turn.
 
-Phase 10: Full state machine covering all operational states and valid
-transitions.  Provides the plan-mode workflow (explore → propose → approve →
-execute) plus the complexity heuristic that can auto-trigger plan mode for
-non-trivial requests.
+Covers all operational states and valid transitions.  Provides the
+plan-mode workflow (explore → propose → approve → execute): the user asks
+for it (``/plan`` or ``--plan``), or the model enters it mid-turn with
+``enter_plan_mode``.
 
 The plan data model and the proposal/approval workflow live with their
 tools; the state machine only tracks the current operational mode and
@@ -12,10 +12,12 @@ validates transitions.
 State diagram (see ``docs/plans/plan.md``):
 
 ```
-    IDLE ──► classify ──► EXECUTING ──► FINISHED
-               │
-               └──► PLAN ──► EXECUTING   (approved)
-                        └──► FINISHED    (rejected / ended)
+    IDLE ──► begin_turn ──► EXECUTING ──► FINISHED
+               │                  │
+               └──► PLAN ◄────────┘   (enter_plan_mode, mid-turn)
+                      │
+                      ├──► EXECUTING   (approved)
+                      └──► FINISHED    (rejected / ended)
 ```
 """
 
@@ -28,7 +30,6 @@ from enum import Enum
 __all__ = [
     "AgentMode",
     "AgentStateMachine",
-    "classify_complexity",
 ]
 
 logger = logging.getLogger(__name__)
@@ -46,7 +47,8 @@ class AgentMode(Enum):
     bookends):
 
     * **EXECUTING** — normal tool-calling loop; make changes to accomplish
-      the user's request.  An approved plan runs here too.
+      the user's request.  An approved plan runs here too.  The model may
+      enter PLAN mid-turn with ``enter_plan_mode`` before making changes.
     * **PLAN** — research-only planning; the model explores, calls
       ``propose_plan``, and waits for the user's decision inside the loop.
     """
@@ -82,81 +84,6 @@ class AgentMode(Enum):
 
 
 # ============================================================================
-# Complexity heuristic
-# ============================================================================
-
-# Keywords that suggest a complex, multi-step task (trigger plan mode).
-_COMPLEXITY_KEYWORDS: list[str] = [
-    "refactor",
-    "implement",
-    "redesign",
-    "restructure",
-    "migrate",
-    "overhaul",
-    "rewrite",
-    "rearchitect",
-    "add a feature",
-    "build a",
-]
-
-# Phrases that suggest multiple files are involved.
-_MULTI_FILE_INDICATORS: list[str] = [
-    "across",
-    "multiple files",
-    "and also",
-]
-
-# Word-count threshold above which a request is automatically considered
-# complex.
-_COMPLEXITY_MIN_WORDS: int = 200
-
-
-def classify_complexity(user_input: str) -> str:
-    """Classify a user request as ``"simple"`` or ``"complex"``.
-
-    The heuristic checks three signals (any one is sufficient to return
-    ``"complex"``):
-
-    1. **Keywords** — the request contains words like ``"refactor"``,
-       ``"implement"``, ``"redesign"``, etc.
-    2. **Length** — the request exceeds ``_COMPLEXITY_MIN_WORDS`` words.
-    3. **Multi-file indicators** — phrases like ``"across"``, ``"multiple
-       files"``, ``"and also"`` are present.
-
-    Returns ``"simple"`` when none of the triggers match.
-    """
-    lowered = user_input.lower()
-
-    # 1. Keyword check
-    for kw in _COMPLEXITY_KEYWORDS:
-        if kw in lowered:
-            logger.debug(
-                f"Complexity → complex (keyword: '{kw}')"
-            )
-            return "complex"
-
-    # 2. Length check
-    word_count = len(user_input.split())
-    if word_count >= _COMPLEXITY_MIN_WORDS:
-        logger.debug(
-            f"Complexity → complex (length: {word_count} words)"
-        )
-        return "complex"
-
-    # 3. Multi-file indicators
-    for indicator in _MULTI_FILE_INDICATORS:
-        if indicator in lowered:
-            logger.debug(
-                f"Complexity → complex (multi-file indicator: "
-                f"'{indicator}')"
-            )
-            return "complex"
-
-    logger.debug(f"Complexity → simple ({word_count} words)")
-    return "simple"
-
-
-# ============================================================================
 # AgentStateMachine
 # ============================================================================
 
@@ -179,9 +106,8 @@ class AgentStateMachine:
 
         sm = AgentStateMachine()
 
-        # Classify the user's request:
-        if sm.classify_and_transition(user_input, force_plan=False):
-            mode = sm.current_mode  # EXECUTING or PLAN
+        # Choose the turn's starting mode:
+        mode = sm.begin_turn(force_plan=False)  # EXECUTING or PLAN
 
         # After the user approves the proposed plan:
         sm.transition(AgentMode.EXECUTING)
@@ -197,6 +123,7 @@ class AgentStateMachine:
             AgentMode.PLAN,
         },
         AgentMode.EXECUTING: {
+            AgentMode.PLAN,       # enter_plan_mode — the model asked to plan
             AgentMode.FINISHED,
         },
         AgentMode.PLAN: {
@@ -222,7 +149,7 @@ class AgentStateMachine:
         """When ``True``, the next user message should trigger plan mode.
 
         Set by the ``/plan`` slash command and consumed by
-        :meth:`classify_and_transition`.
+        :meth:`begin_turn`.
         """
         # Observers notified after every successful transition.  The web
         # server subscribes to push ``mode_label`` / ``permission_mode`` /
@@ -313,36 +240,27 @@ class AgentStateMachine:
         self.notify_observers()
         return True
 
-    def classify_and_transition(
-        self,
-        user_input: str,
-        *,
-        force_plan: bool = False,
-    ) -> AgentMode:
-        """Classify *user_input* and transition from IDLE to the right mode.
+    def begin_turn(self, *, force_plan: bool = False) -> AgentMode:
+        """Pick the mode a new turn starts in and transition to it.
 
-        This is the main entry point for the CLI layer.  It runs the
-        complexity heuristic (or respects *force_plan* / pending plan flag),
-        executes the transition, and returns the resulting mode.
+        This is the main entry point for the CLI layer.  Plan mode is
+        entered only when the user asked for it — *force_plan*
+        (``--plan``) or the pending ``/plan`` flag.  Otherwise the turn
+        starts in EXECUTING, where the model may still enter plan mode
+        mid-turn with ``enter_plan_mode``.
 
         Parameters
         ----------
-        user_input:
-            The raw user request.
         force_plan:
-            When ``True`` (e.g. ``--plan`` CLI flag), plan mode is forced
-            regardless of the heuristic.
+            When ``True`` (e.g. the ``--plan`` CLI flag), plan mode is
+            forced.
 
         Returns
         -------
         AgentMode
             The new current mode (``EXECUTING`` or ``PLAN``).
         """
-        should_plan = (
-            force_plan
-            or self._plan_pending
-            or classify_complexity(user_input) == "complex"
-        )
+        should_plan = force_plan or self._plan_pending
         self._plan_pending = False  # consume the flag
 
         target = AgentMode.PLAN if should_plan else AgentMode.EXECUTING
@@ -382,8 +300,7 @@ class AgentStateMachine:
         """Cancel a pending plan flag set by ``/plan``.
 
         Called by ``/mode manual`` and ``/mode auto`` so the next turn
-        starts in execute mode rather than plan mode.  The complexity
-        heuristic may still trigger plan mode for complex requests.
+        starts in execute mode rather than plan mode.
         """
         self._plan_pending = False
 

@@ -1,5 +1,5 @@
-"""Tests for plan mode — state machine, complexity heuristic, tool
-gating, the tool-driven plan loop, and the CLI's approval handler.
+"""Tests for plan mode — state machine, tool gating, the tool-driven plan
+loop, and the CLI's approval handler.
 """
 
 from __future__ import annotations
@@ -17,7 +17,6 @@ from toddler.agent.events import (
 from toddler.agent.state_machine import (
     AgentMode,
     AgentStateMachine,
-    classify_complexity,
 )
 from toddler.cli.renderer import ConfirmResult
 from toddler.llm import LLMResponse, Message, MessageBlock, TokenUsage
@@ -29,37 +28,6 @@ from toddler.tools.prompts import PromptAnswer
 # ============================================================================
 # Helper — build a Plan with a generated id
 # ============================================================================
-
-
-class TestClassifyComplexity:
-
-    def test_simple_request_returns_simple(self):
-        assert classify_complexity("fix the typo in README") == "simple"
-        assert classify_complexity("add a comment to main.py") == "simple"
-
-    def test_keyword_triggers_complex(self):
-        for kw in [
-            "refactor", "implement", "redesign", "restructure",
-            "migrate", "overhaul", "rewrite", "rearchitect",
-        ]:
-            assert classify_complexity(f"{kw} the auth module") == "complex"
-
-    def test_add_a_feature_triggers_complex(self):
-        assert classify_complexity("add a feature for user login") == "complex"
-
-    def test_build_a_triggers_complex(self):
-        assert classify_complexity("build a REST API for users") == "complex"
-
-    def test_long_request_triggers_complex(self):
-        assert classify_complexity("please " * 201) == "complex"
-
-    def test_199_words_is_simple(self):
-        assert classify_complexity("please " * 199) == "simple"
-
-    def test_multi_file_indicator_triggers_complex(self):
-        assert classify_complexity("update logging across the codebase") == "complex"
-        assert classify_complexity("change error handling in multiple files") == "complex"
-        assert classify_complexity("fix imports and also update tests") == "complex"
 
 
 # ============================================================================
@@ -76,43 +44,47 @@ class TestAgentStateMachineTransitions:
     def test_initial_mode_is_idle(self, sm):
         assert sm.current_mode == AgentMode.IDLE
 
-    def test_classify_simple_goes_to_executing(self, sm):
-        assert sm.classify_and_transition("fix a typo") == AgentMode.EXECUTING
+    def test_a_turn_starts_executing(self, sm):
+        assert sm.begin_turn() == AgentMode.EXECUTING
 
-    def test_classify_complex_goes_to_plan(self, sm):
-        assert (
-            sm.classify_and_transition("refactor the CLI app")
-            == AgentMode.PLAN
-        )
-
-    def test_force_plan_overrides_simple(self, sm):
-        assert (
-            sm.classify_and_transition("fix a typo", force_plan=True)
-            == AgentMode.PLAN
-        )
+    def test_force_plan_starts_plan(self, sm):
+        assert sm.begin_turn(force_plan=True) == AgentMode.PLAN
 
     def test_flag_plan_pending_forces_next_turn(self, sm):
         sm.flag_plan_pending()
-        assert sm.classify_and_transition("fix a typo") == AgentMode.PLAN
-        # Reset and re-classify — flag is consumed, so normal EXECUTING.
+        assert sm.begin_turn() == AgentMode.PLAN
+        # Reset and begin again — flag is consumed, so normal EXECUTING.
         sm.reset()
-        assert sm.classify_and_transition("fix another typo") == AgentMode.EXECUTING
+        assert sm.begin_turn() == AgentMode.EXECUTING
 
     def test_plan_approves_to_executing(self, sm):
-        sm.classify_and_transition("refactor auth")
+        sm.begin_turn(force_plan=True)
         assert sm.transition(AgentMode.EXECUTING) is True
 
     def test_plan_denies_to_finished(self, sm):
-        sm.classify_and_transition("refactor auth")
+        sm.begin_turn(force_plan=True)
         assert sm.transition(AgentMode.FINISHED) is True
 
     def test_mark_finished_from_executing(self, sm):
-        sm.classify_and_transition("fix a typo")
+        sm.begin_turn()
         sm.mark_finished()
         assert sm.current_mode == AgentMode.FINISHED
 
+    def test_executing_enters_plan_mid_turn(self, sm):
+        sm.begin_turn()
+        assert sm.current_mode == AgentMode.EXECUTING
+        assert sm.transition(AgentMode.PLAN) is True
+        assert sm.current_mode == AgentMode.PLAN
+
+    def test_observer_notified_when_executing_enters_plan(self, sm):
+        sm.begin_turn()
+        seen = []
+        sm.add_observer(lambda m: seen.append(m.current_mode))
+        sm.transition(AgentMode.PLAN)
+        assert seen == [AgentMode.PLAN]
+
     def test_reset_goes_to_idle(self, sm):
-        sm.classify_and_transition("refactor auth")
+        sm.begin_turn(force_plan=True)
         sm.reset()
         assert sm.current_mode == AgentMode.IDLE
 
@@ -123,7 +95,7 @@ class TestAgentStateMachineTransitions:
     def test_observer_notified_after_each_transition(self, sm):
         seen = []
         sm.add_observer(lambda m: seen.append(m.current_mode))
-        sm.classify_and_transition("refactor auth")
+        sm.begin_turn(force_plan=True)
         assert seen == [AgentMode.PLAN]
         sm.transition(AgentMode.EXECUTING)
         assert seen == [AgentMode.PLAN, AgentMode.EXECUTING]
@@ -275,7 +247,7 @@ class TestSessionManagerPlanWorkflow:
     async def test_plan_mode_pauses_on_an_ordinary_gate(self, session_mgr, llm):
         llm._sequence = [_proposal()]
         _, paused = await self._until_paused(
-            session_mgr.process_turn("refactor the database layer"),
+            session_mgr.process_turn("refactor the database layer", force_plan=True),
         )
         assert paused is not None
         assert paused.tool_id == "plan-1"
@@ -293,7 +265,7 @@ class TestSessionManagerPlanWorkflow:
     @pytest.mark.asyncio
     async def test_approve_executes_in_the_same_run(self, session_mgr, llm):
         llm._sequence = [_proposal(), text_response("Executing plan.")]
-        gen = session_mgr.process_turn("refactor the database layer")
+        gen = session_mgr.process_turn("refactor the database layer", force_plan=True)
         _, paused = await self._until_paused(gen)
         assert paused is not None
         assert await self._answer(session_mgr, paused, 0) is True
@@ -325,7 +297,7 @@ class TestSessionManagerPlanWorkflow:
         first = _proposal()
         first.title = "Plan the refactor"
         llm._sequence = [first, text_response("Executing plan.")]
-        gen = session_mgr.process_turn("refactor the database layer")
+        gen = session_mgr.process_turn("refactor the database layer", force_plan=True)
         _, paused = await self._until_paused(gen)
         assert await self._answer(session_mgr, paused, 0) is True
         await self._collect(gen)
@@ -334,7 +306,7 @@ class TestSessionManagerPlanWorkflow:
     @pytest.mark.asyncio
     async def test_double_approve_is_stale(self, session_mgr, llm):
         llm._sequence = [_proposal(), text_response("Executing plan.")]
-        gen = session_mgr.process_turn("refactor the database layer")
+        gen = session_mgr.process_turn("refactor the database layer", force_plan=True)
         _, paused = await self._until_paused(gen)
         assert await self._answer(session_mgr, paused, 0) is True
         assert await self._answer(session_mgr, paused, 0) is False
@@ -344,7 +316,7 @@ class TestSessionManagerPlanWorkflow:
     @pytest.mark.asyncio
     async def test_deny_after_approve_is_ignored(self, session_mgr, llm):
         llm._sequence = [_proposal(), text_response("Executing plan.")]
-        gen = session_mgr.process_turn("refactor the database layer")
+        gen = session_mgr.process_turn("refactor the database layer", force_plan=True)
         _, paused = await self._until_paused(gen)
         assert await self._answer(session_mgr, paused, 0) is True
         assert await self._answer(session_mgr, paused, 1) is False
@@ -354,7 +326,7 @@ class TestSessionManagerPlanWorkflow:
     @pytest.mark.asyncio
     async def test_deny_outright_ends_the_turn(self, session_mgr, llm):
         llm._sequence = [_proposal()]
-        gen = session_mgr.process_turn("refactor the database layer")
+        gen = session_mgr.process_turn("refactor the database layer", force_plan=True)
         _, paused = await self._until_paused(gen)
         assert await self._answer(session_mgr, paused, 1) is True
         remaining = await self._collect(gen)
@@ -370,7 +342,7 @@ class TestSessionManagerPlanWorkflow:
             _proposal(_mock_plan(title="Revised Plan"), tool_id="plan-2"),
             text_response("Done."),
         ]
-        gen = session_mgr.process_turn("refactor the database layer")
+        gen = session_mgr.process_turn("refactor the database layer", force_plan=True)
         _, paused = await self._until_paused(gen)
         assert await self._answer(
             session_mgr, paused, 2, "avoid sqlite",
@@ -404,7 +376,7 @@ class TestSessionManagerPlanWorkflow:
             _proposal(tool_id="plan-1"),
             _proposal(tool_id="plan-2"),
         ]
-        gen = session_mgr.process_turn("refactor the database layer")
+        gen = session_mgr.process_turn("refactor the database layer", force_plan=True)
         _, paused = await self._until_paused(gen)
         assert await self._answer(
             session_mgr, paused, 2, "try again",
@@ -430,7 +402,7 @@ class TestSessionManagerPlanWorkflow:
             text_response("Done."),
         ]
         events = await self._collect(
-            session_mgr.process_turn("refactor the database layer"),
+            session_mgr.process_turn("refactor the database layer", force_plan=True),
         )
         assert not any(isinstance(e, AgentPaused) for e in events)
         ends = [
@@ -445,7 +417,7 @@ class TestSessionManagerPlanWorkflow:
     @pytest.mark.asyncio
     async def test_cancel_at_the_plan_pause(self, session_mgr, llm):
         llm._sequence = [_proposal()]
-        gen = session_mgr.process_turn("refactor the database layer")
+        gen = session_mgr.process_turn("refactor the database layer", force_plan=True)
         _, paused = await self._until_paused(gen)
         assert paused is not None
         assert session_mgr.agent.answer_tool_call(
@@ -467,7 +439,7 @@ class TestSessionManagerPlanWorkflow:
             ),
             text_response("Done."),
         ]
-        gen = session_mgr.process_turn("refactor the database layer")
+        gen = session_mgr.process_turn("refactor the database layer", force_plan=True)
         _, paused = await self._until_paused(gen)
         assert await self._answer(session_mgr, paused, 0) is True
 
@@ -479,7 +451,7 @@ class TestSessionManagerPlanWorkflow:
     @pytest.mark.asyncio
     async def test_plan_entry_pins_manual_gating(self, session_mgr, llm):
         llm._sequence = [_proposal()]
-        gen = session_mgr.process_turn("refactor the database layer")
+        gen = session_mgr.process_turn("refactor the database layer", force_plan=True)
         await self._until_paused(gen)
         assert session_mgr.permission_mode is PermissionMode.MANUAL
 
@@ -699,7 +671,9 @@ class TestCLIAppPlanApproval:
         *decisions* in order."""
         renderer = _ScriptedRenderer(list(decisions))
         cli._renderer = renderer
-        await cli._run_agent_turn("refactor the database layer")
+        await cli._run_agent_turn(
+            "refactor the database layer", force_plan=True,
+        )
         return renderer
 
     @pytest.mark.asyncio

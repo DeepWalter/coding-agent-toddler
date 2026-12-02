@@ -933,9 +933,9 @@ class TestPlanFlow:
             finished = _wait_for(ws, "agent_finished")
             assert finished["reason"] == "LLM finished its turn."
 
-    def test_complex_turn_broadcasts_plan_mode_state(self, tmp_path):
-        """A complexity-classified plan turn pushes session_info so the
-        frontend's badge/pill follow the state machine mid-turn."""
+    def test_forced_plan_turn_broadcasts_plan_mode_state(self, tmp_path):
+        """A plan turn pushes session_info so the frontend's badge/pill
+        follow the state machine mid-turn."""
         llm = make_mock_llm(
             propose_plan_response(_plan()),
             text_response("Executing plan."),
@@ -945,10 +945,13 @@ class TestPlanFlow:
             hello = ws.receive_json()
             assert hello["session"]["mode_label"] == "MANUAL"
 
-            # "refactor" is a complexity keyword — no force_plan needed.
-            ws.send_json({"cmd": "turn", "input": "refactor thing"})
+            ws.send_json({
+                "cmd": "turn",
+                "input": "refactor thing",
+                "force_plan": True,
+            })
 
-            # Classification into plan mode broadcasts the new label.
+            # Beginning in plan mode broadcasts the new label.
             info = _wait_for(ws, "session_info")
             assert info["session"]["mode_label"] == "PLAN"
             assert info["session"]["gating_editable"] is False
