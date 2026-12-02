@@ -336,11 +336,7 @@ class SlashCommandDispatcher:
         )
 
     def _clear_plan_pending(self) -> None:
-        """Clear any pending plan flag so the next turn runs in execute mode.
-
-        The complexity heuristic may still trigger plan mode for complex
-        requests — this just cancels an explicit ``/plan``.
-        """
+        """Clear any pending plan flag so the next turn starts in execute mode."""
         self._session_mgr.state_machine.clear_plan_pending()
 
     async def _cmd_model(self, args: str) -> CommandResult:
@@ -426,14 +422,6 @@ class SlashCommandDispatcher:
             f"  •  **Output budget:** {config.max_completion_tokens:,}\n\n"
             f"**Tiers:** {', '.join(defaults.REASONING_EFFORT_TIERS)}"
         )
-
-    def _format_mode_status(self) -> str:
-        """Clear any pending plan flag so the next turn runs in execute mode.
-
-        The complexity heuristic may still trigger plan mode for complex
-        requests — this just cancels an explicit ``/plan``.
-        """
-        self._session_mgr.state_machine.clear_plan_pending()
 
     def _format_mode_status(self) -> str:
         """Build a one-line mode + gating summary for ``/mode`` output."""
