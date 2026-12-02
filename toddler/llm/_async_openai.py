@@ -620,16 +620,19 @@ if _TEST == "cli":
                 ])
 
             if tool_content.startswith(_TODO_RESULT_MARKER):
-                # Count the todo results already in the transcript,
-                # including this one: 1 = step 1 done, 2 = the list closed,
-                # 3 = the closing summary.
-                results = sum(
-                    1 for msg in self._messages
-                    if msg.get("role") == "tool"
-                    and (msg.get("content") or "").startswith(
-                        _TODO_RESULT_MARKER
-                    )
-                )
+                # Count the todo results in this turn, including this one:
+                # 1 = step 1 done, 2 = the list closed, 3 = the closing
+                # summary.  The count stops at the user message that began
+                # the turn, so a later plan turn starts its beats over
+                # instead of inheriting the previous turn's count.
+                results = 0
+                for msg in reversed(self._messages):
+                    if msg.get("role") == "user":
+                        break
+                    if msg.get("role") == "tool" and (
+                        msg.get("content") or ""
+                    ).startswith(_TODO_RESULT_MARKER):
+                        results += 1
                 if results == 1:
                     return _DummyStream._chunks_for_todo(
                         [
