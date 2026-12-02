@@ -154,7 +154,7 @@ class AgentStateMachine:
         # Observers notified after every successful transition.  The web
         # server subscribes to push ``mode_label`` / ``permission_mode`` /
         # ``gating_editable`` to the frontend whenever the machine moves —
-        # e.g. a complex request classified into plan mode mid-turn.
+        # e.g. ``enter_plan_mode`` switching the turn mid-run.
         self._observers: list[Callable[[AgentStateMachine], None]] = []
 
     # ------------------------------------------------------------------

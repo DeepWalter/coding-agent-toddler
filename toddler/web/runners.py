@@ -145,9 +145,9 @@ class TurnRunner:
         self._lock = asyncio.Lock()
 
         # Push session state to every tab whenever the state machine
-        # changes — a complex request classified into plan mode flips the
-        # frontend's badge/pill mid-turn, an approval unpins gating, and
-        # the finish clears it again.
+        # changes — the model entering plan mode or an approval returning
+        # to execution flips the frontend's badge/pill mid-turn, and the
+        # finish clears it again.
         session_mgr.state_machine.add_observer(self._on_state_changed)
 
         # App-lifetime task consuming process_turn.  Never awaited by a
@@ -283,9 +283,9 @@ class TurnRunner:
         """Broadcast the latest session info after a state-machine change.
 
         Synchronous observer called on every successful transition (and
-        gating flips) — e.g. classification into PLAN must flip
-        the frontend's ``mode_label`` from MANUAL to PLAN mid-turn, and a
-        plan approval may unpin gating / switch to auto.  The frame is the
+        gating flips) — entering PLAN must flip the frontend's
+        ``mode_label`` from MANUAL to PLAN mid-turn, and a plan approval
+        may unpin gating / switch to auto.  The frame is the
         same ``session_info`` the slash commands broadcast, so tabs update
         their pill, badge, and frozen-gating state without a transcript
         replay.  No-op for the CLI, where nobody subscribes.
