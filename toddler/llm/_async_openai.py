@@ -36,6 +36,10 @@ _README_FILE = _PROJECT_ROOT / "README.md"
 # message rewording points here.
 # ---------------------------------------------------------------------------
 
+# The ack emitted by EnterPlanModeTool.execute — the model's own switch
+# from executing into plan mode.
+_PLAN_MODE_ACTIVE_MARKER = "Plan mode is active"
+
 # The approval ack emitted by ProposePlanTool.execute.
 _PLAN_APPROVED_MARKER = "The user approved this plan"
 
@@ -153,9 +157,6 @@ if _TEST == "cli":
                     and proposal calls are non-streaming, so both modes
                     answer from the one dispatch.
 
-                    * ``"plan"`` — stream a text intro and finish,
-                      ending the plan workflow's exploration phase so the
-                      proposal comes next.
                     * ``"reason"`` — stream reasoning content before the
                       answer text.
                     * ``"text"`` — stream the content of *this* file.
@@ -176,8 +177,13 @@ if _TEST == "cli":
                     * ``"ask"`` / ``"question"`` — emit an ``ask_user``
                       tool call with two three-choice questions, so the
                       tabbed question card can be exercised.
+                    * ``"plan mode"`` — emit an ``enter_plan_mode`` call
+                      that switches the running turn into plan mode; its
+                      result emits the ``propose_plan`` call.
                     * ``"plan"`` — emit a ``propose_plan`` call carrying
-                      the canned markdown plan.
+                      the canned markdown plan (a forced plan turn).
+                    * the enter_plan_mode result — emit the
+                      ``propose_plan`` call.
                     * the propose_plan approval result — start the canned
                       execution with a ``todo_write`` call.
                     * a ``todo_write`` result — advance the canned todo
@@ -243,6 +249,8 @@ if _TEST == "cli":
                 return self._chunks_for_tool_result(last_msg)
             elif content == "reason":
                 return self._chunks_for_reasoning()
+            elif content == "plan mode":
+                return self._chunks_for_enter_plan_mode()
             elif content == "plan":
                 return self._chunks_for_plan()
             elif content == "text":
@@ -515,6 +523,27 @@ if _TEST == "cli":
         # -- canned plan workflow -------------------------------------------
 
         @staticmethod
+        def _chunks_for_enter_plan_mode():
+            """Emit an ``enter_plan_mode`` call — the model's own switch.
+
+            The call takes no arguments and is READ, so it runs without a
+            gate.  Its result carries the ``_PLAN_MODE_ACTIVE_MARKER``,
+            which opens the ``propose_plan`` call next.
+            """
+            blocks: list[tuple[str, str | None]] = [
+                (
+                    "text",
+                    "This looks larger than it first seemed. Let me switch "
+                    "to plan mode and investigate before changing "
+                    "anything.\n\n",
+                ),
+                ("tool_name", "enter_plan_mode"),
+                ("tool_args", "{}"),
+                ("finish", "tool_calls"),
+            ]
+            return _DummyStream._materialize(blocks)
+
+        @staticmethod
         def _chunks_for_plan():
             """Emit a ``propose_plan`` call — the plan turn's endpoint.
 
@@ -575,6 +604,9 @@ if _TEST == "cli":
             short acknowledgment.
             """
             tool_content = last_msg.get("content", "") or ""
+            if tool_content.startswith(_PLAN_MODE_ACTIVE_MARKER):
+                return _DummyStream._chunks_for_plan()
+
             if tool_content.startswith(_PLAN_APPROVED_MARKER):
                 return _DummyStream._chunks_for_todo([
                     (
