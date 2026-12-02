@@ -970,6 +970,41 @@ class TestPlanFlow:
             assert info["session"]["mode_label"] == "MANUAL"
             assert info["session"]["gating_editable"] is True
 
+    def test_tool_driven_entry_broadcasts_plan_state(self, tmp_path):
+        """A model-initiated switch pushes the plan label and freezes
+        gating before the proposal pause."""
+        llm = make_mock_llm(
+            tool_use_response("enter_plan_mode", {}),
+            propose_plan_response(_plan()),
+            text_response("Executing plan."),
+        )
+        app = _app(tmp_path, llm)
+        with TestClient(app) as client, client.websocket_connect("/ws") as ws:
+            hello = ws.receive_json()
+            assert hello["session"]["mode_label"] == "MANUAL"
+
+            ws.send_json({"cmd": "turn", "input": "fix a typo"})
+
+            # The turn starts executing, then the entry call switches it;
+            # wait for the PLAN frame, not the startup one.
+            for _ in range(10):
+                info = _wait_for(ws, "session_info")
+                if info["session"]["mode_label"] == "PLAN":
+                    break
+            else:
+                raise AssertionError("no PLAN session_info")
+            assert info["session"]["gating_editable"] is False
+            assert info["session"]["permission_mode"] == "manual"
+
+            _wait_for(ws, "agent_paused")
+            ws.send_json({
+                "cmd": "answer_tool",
+                "tool_id": "plan-1",
+                "answers": [{"choice": 0}],
+            })
+            _wait_for(ws, "ack")
+            _wait_for(ws, "agent_finished")
+
     def test_cancel_plan_turn_unfreezes_pill(self, tmp_path):
         """Cancelling a plan turn resets the machine to IDLE, so the
         frozen pill unfreezes — mode_label drops back to the gate."""

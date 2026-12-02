@@ -125,7 +125,7 @@ class MockPlanLLMProvider(BaseLLMProvider):
 
     The sequence is consumed one response per LLM call; when it is
     exhausted a plain end-turn follows.  Every call records the tool list
-    it was offered, so the phase swaps can be asserted.
+    and system prompt it was offered, so the phase swaps can be asserted.
     """
 
     def __init__(self, sequence: list[LLMResponse] | None = None):
@@ -133,6 +133,7 @@ class MockPlanLLMProvider(BaseLLMProvider):
         self._seq_index = 0
         self.call_count = 0
         self.messages_history: list[list[Message]] = []
+        self.system_prompts: list[str] = []
         self.call_configs: list[tuple[str, str | None]] = []
         self.title_requests: list[bool] = []
         self.tools_history: list[list[dict]] = []
@@ -143,6 +144,11 @@ class MockPlanLLMProvider(BaseLLMProvider):
         stream=True, request_title=False,
     ):
         self.messages_history.append(messages)
+        self.system_prompts.append(
+            messages[0].content
+            if messages and messages[0].role == "system"
+            else ""
+        )
         self.call_configs.append((model, reasoning_effort))
         self.title_requests.append(request_title)
         self.tools_history.append(tools)
@@ -179,6 +185,10 @@ def _proposal(
         {"title": plan.title, "plan_markdown": plan.markdown},
         tool_id=tool_id,
     )
+
+
+def _enter_plan(*, tool_id: str = "enter-1") -> LLMResponse:
+    return tool_use_response("enter_plan_mode", {}, tool_id=tool_id)
 
 
 class TestSessionManagerPlanWorkflow:
@@ -472,6 +482,175 @@ class TestSessionManagerPlanWorkflow:
         gen = session_mgr.process_turn("make this better")
         await self._until_paused(gen)
         assert session_mgr.permission_mode is PermissionMode.MANUAL
+
+    # ------------------------------------------------------------------
+    # Model-initiated entry
+    # ------------------------------------------------------------------
+
+    @pytest.mark.asyncio
+    async def test_enter_plan_mode_swaps_the_turn_into_research(
+        self, session_mgr, llm,
+    ):
+        llm._sequence = [_enter_plan(), _proposal()]
+        events, paused = await self._until_paused(
+            session_mgr.process_turn("add a small helper"),
+        )
+        assert paused is not None
+
+        first_tools = {t["function"]["name"] for t in llm.tools_history[0]}
+        assert "enter_plan_mode" in first_tools
+        assert "todo_write" in first_tools
+        assert "propose_plan" not in first_tools
+
+        second_tools = {t["function"]["name"] for t in llm.tools_history[1]}
+        assert "propose_plan" in second_tools
+        assert "enter_plan_mode" not in second_tools
+        assert "todo_write" not in second_tools
+
+        assert "Current Mode: EXECUTE" in llm.system_prompts[0]
+        assert "Current Mode: PLAN (Research)" in llm.system_prompts[1]
+        assert session_mgr.mode_label == "PLAN"
+        assert session_mgr.permission_mode is PermissionMode.MANUAL
+
+        ends = [
+            e for e in events
+            if isinstance(e, ToolCallEnd)
+            and e.tool_name == "enter_plan_mode"
+        ]
+        assert len(ends) == 1
+        assert ends[0].result is not None and ends[0].result.success
+
+    @pytest.mark.asyncio
+    async def test_approval_does_not_rearm_the_entry_tool(
+        self, session_mgr, llm,
+    ):
+        llm._sequence = [
+            _enter_plan(), _proposal(), text_response("Executing plan."),
+        ]
+        gen = session_mgr.process_turn("add a small helper")
+        _, paused = await self._until_paused(gen)
+        assert paused is not None
+        assert await self._answer(session_mgr, paused, 0) is True
+        await self._collect(gen)
+
+        third_tools = {t["function"]["name"] for t in llm.tools_history[2]}
+        assert "todo_write" in third_tools
+        assert "enter_plan_mode" not in third_tools
+        assert "propose_plan" not in third_tools
+        assert "Current Mode: EXECUTE" in llm.system_prompts[2]
+
+    @pytest.mark.asyncio
+    async def test_the_next_user_turn_rearms_the_entry_tool(
+        self, session_mgr, llm,
+    ):
+        llm._sequence = [
+            _enter_plan(), _proposal(), text_response("Executing plan."),
+        ]
+        gen = session_mgr.process_turn("add a small helper")
+        _, paused = await self._until_paused(gen)
+        assert paused is not None
+        assert await self._answer(session_mgr, paused, 0) is True
+        await self._collect(gen)
+
+        await self._collect(session_mgr.process_turn("fix a typo"))
+        next_tools = {t["function"]["name"] for t in llm.tools_history[3]}
+        assert "enter_plan_mode" in next_tools
+        assert "todo_write" in next_tools
+        assert "propose_plan" not in next_tools
+
+    @pytest.mark.asyncio
+    async def test_a_forced_plan_turn_never_offers_the_entry_tool(
+        self, session_mgr, llm,
+    ):
+        llm._sequence = [_proposal(), text_response("Executing plan.")]
+        gen = session_mgr.process_turn(
+            "refactor the database layer", force_plan=True,
+        )
+        _, paused = await self._until_paused(gen)
+        assert paused is not None
+        first_tools = {t["function"]["name"] for t in llm.tools_history[0]}
+        assert "propose_plan" in first_tools
+        assert "enter_plan_mode" not in first_tools
+        assert "todo_write" not in first_tools
+        assert await self._answer(session_mgr, paused, 0) is True
+        await self._collect(gen)
+
+    @pytest.mark.asyncio
+    async def test_entry_pins_manual_and_keeps_it_after_approval(
+        self, session_mgr, llm,
+    ):
+        session_mgr.set_permission_mode(PermissionMode.AUTO)
+        llm._sequence = [
+            _enter_plan(), _proposal(), text_response("Executing plan."),
+        ]
+        gen = session_mgr.process_turn("add a small helper")
+        _, paused = await self._until_paused(gen)
+        assert paused is not None
+        assert session_mgr.permission_mode is PermissionMode.MANUAL
+        assert await self._answer(session_mgr, paused, 0) is True
+        await self._collect(gen)
+        assert session_mgr.permission_mode is PermissionMode.MANUAL
+
+    @pytest.mark.asyncio
+    async def test_todos_survive_the_switch(self, session_mgr, llm):
+        llm._sequence = [
+            tool_use_response(
+                "todo_write",
+                {"todos": [{"content": "Keep me", "status": "pending"}]},
+                tool_id="todo-1",
+            ),
+            _enter_plan(),
+            _proposal(),
+            text_response("Executing plan."),
+        ]
+        gen = session_mgr.process_turn("add a small helper")
+        _, paused = await self._until_paused(gen)
+        assert paused is not None
+        assert [item.content for item in session_mgr.todos] == ["Keep me"]
+        assert await self._answer(session_mgr, paused, 0) is True
+        await self._collect(gen)
+        assert [item.content for item in session_mgr.todos] == ["Keep me"]
+        third_tools = {t["function"]["name"] for t in llm.tools_history[3]}
+        assert "todo_write" in third_tools
+
+    @pytest.mark.asyncio
+    async def test_a_later_call_in_the_same_message_fails_cleanly(
+        self, session_mgr, llm,
+    ):
+        llm._sequence = [
+            LLMResponse(
+                messages=[Message.assistant([
+                    MessageBlock.tool_use_block(
+                        "enter-1", "enter_plan_mode", {},
+                    ),
+                    MessageBlock.tool_use_block(
+                        "todo-1", "todo_write",
+                        {"todos": [
+                            {"content": "x", "status": "pending"},
+                        ]},
+                    ),
+                ])],
+                stop_reason="tool_use",
+                usage=TokenUsage(input_tokens=10, output_tokens=5),
+            ),
+            _proposal(),
+        ]
+        gen = session_mgr.process_turn("add a small helper")
+        events, paused = await self._until_paused(gen)
+        assert paused is not None
+
+        ends = {
+            e.tool_name: e for e in events if isinstance(e, ToolCallEnd)
+        }
+        assert ends["enter_plan_mode"].result is not None
+        assert ends["enter_plan_mode"].result.success
+        assert ends["todo_write"].result is not None
+        assert ends["todo_write"].result.success is False
+        assert "Unknown tool" in (ends["todo_write"].result.error or "")
+
+        second_tools = {t["function"]["name"] for t in llm.tools_history[1]}
+        assert "propose_plan" in second_tools
+        assert "todo_write" not in second_tools
 
 
 class TestModeDisplayLabel:

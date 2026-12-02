@@ -43,7 +43,12 @@ from toddler.session.storage import StorageManager
 from toddler.tools import create_default_registry
 from toddler.tools.base import ToolResult
 from toddler.tools.executor import ToolExecutor
-from toddler.tools.plan import PROPOSE_PLAN_NAME, ProposePlanTool
+from toddler.tools.plan import (
+    ENTER_PLAN_MODE_NAME,
+    PROPOSE_PLAN_NAME,
+    EnterPlanModeTool,
+    ProposePlanTool,
+)
 from toddler.tools.policy import (
     FileScopePolicy,
     PermissionManager,
@@ -501,13 +506,10 @@ class SessionManager:
 
         # --- Arm the tools for the phase the turn starts in ---
         if self._sm.is_plan:
-            # Every plan cycle starts from the safe baseline.  Goes
-            # through set_permission_mode so observers (the web UI's
-            # session-info broadcaster) see the gating flip.
-            self.set_permission_mode(PermissionMode.MANUAL)
-            self._activate_plan_exploration()
+            self._arm_plan_phase()
         elif self._sm.is_executing:
             self._activate_todo_tools()
+            self._activate_plan_entry_tool()
 
         try:
             async for event in self._run_phase(
@@ -533,6 +535,11 @@ class SessionManager:
                     and event.tool_name == PROPOSE_PLAN_NAME
                 ):
                     self._finish_proposal(event)
+                elif (
+                    isinstance(event, ToolCallEnd)
+                    and event.tool_name == ENTER_PLAN_MODE_NAME
+                ):
+                    self._enter_plan_mode(event)
 
                 if (
                     isinstance(event, AgentFinished)
@@ -550,6 +557,7 @@ class SessionManager:
                 yield event
         finally:
             self._deactivate_todo_tools()
+            self._deactivate_plan_entry_tool()
             self._deactivate_plan_exploration()
 
         self._sm.mark_finished()
@@ -799,8 +807,54 @@ class SessionManager:
             await self.save()
 
     # ------------------------------------------------------------------
-    # Plan execution tracking
+    # Plan mode entry
     # ------------------------------------------------------------------
+
+    def _activate_plan_entry_tool(self) -> None:
+        """Register ``enter_plan_mode`` for the initial EXECUTING phase.
+
+        The loop rebuilds its tool list every request, so deregistering it
+        on the switch is enough to hide it from plan mode.  It is never
+        re-armed by :meth:`_arm_execution`: a turn gets one plan cycle.
+        """
+        if ENTER_PLAN_MODE_NAME not in self._registry:
+            self._registry.register(
+                EnterPlanModeTool(scope_policy=self._scope_policy)
+            )
+
+    def _deactivate_plan_entry_tool(self) -> None:
+        """Idempotently remove ``enter_plan_mode``."""
+        self._registry.deregister(ENTER_PLAN_MODE_NAME)
+
+    def _enter_plan_mode(self, event: ToolCallEnd) -> None:
+        """Switch a running EXECUTING turn into PLAN after the model asks.
+
+        The tool is ``READ``, so a successful result is the model's
+        request, not the user's decision — that remains the later
+        ``propose_plan`` gate.  The switch drops the execution-phase
+        tools and arms the research phase, which the next request sees.
+        """
+        if event.result is None or not event.result.success:
+            return
+        if self._sm.current_mode is not AgentMode.EXECUTING:
+            return
+        if not self._sm.transition(AgentMode.PLAN):
+            return
+        if self._ctx is not None:
+            self._ctx.set_mode("plan")
+        self._arm_plan_phase()
+
+    def _arm_plan_phase(self) -> None:
+        """Pin MANUAL and arm ``propose_plan``; drop the execution tools.
+
+        Every plan cycle starts from the safe baseline.  The gating flip
+        goes through :meth:`set_permission_mode` so observers (the web
+        UI's session-info broadcaster) see it.
+        """
+        self.set_permission_mode(PermissionMode.MANUAL)
+        self._deactivate_plan_entry_tool()
+        self._deactivate_todo_tools()
+        self._activate_plan_exploration()
 
     # ------------------------------------------------------------------
     # Plan proposal
@@ -831,6 +885,8 @@ class SessionManager:
         tool set and prompt; the loop rebuilds both per request.
         ``propose_plan`` stays registered until :meth:`_finish_proposal`
         has resolved the call, and is removed there before the next one.
+        ``enter_plan_mode`` is deliberately not re-armed: a turn gets one
+        plan cycle.
         """
         if self._sm.current_mode is not AgentMode.PLAN:
             return
