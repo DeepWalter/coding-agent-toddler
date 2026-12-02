@@ -12,6 +12,7 @@ from __future__ import annotations
 import pytest
 
 from tests.mocks import TEST_TURN_CONFIG, MockLLMProvider
+from toddler.context.builder import SystemPromptBuilder
 from toddler.context.manager import ContextManager
 from toddler.llm import Message
 
@@ -67,6 +68,15 @@ async def test_set_mode_to_the_same_mode_is_a_no_op():
     system = ctx.messages[0]
     ctx.set_mode("execute")
     assert ctx.messages[0] is system
+
+
+def test_the_execute_prompt_advertises_the_plan_switch():
+    execute = SystemPromptBuilder.mode_instructions("execute")
+    compact = SystemPromptBuilder.compact_mode_instructions("execute")
+    plan = SystemPromptBuilder.mode_instructions("plan")
+    assert "enter_plan_mode" in execute
+    assert "enter_plan_mode" in compact
+    assert "enter_plan_mode" not in plan
 
 
 @pytest.mark.asyncio

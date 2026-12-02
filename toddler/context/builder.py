@@ -49,7 +49,13 @@ _EXECUTING_INSTRUCTIONS = """\
 Make changes to accomplish the user's request.  You have full access to all
 tools — read files to understand context, then edit, run commands, or search
 as needed.  Be concise and direct.  For multi-step work, maintain a todo
-list with todo_write and keep it current."""
+list with todo_write and keep it current.
+
+Before you start changing files, if the task turns out to be larger than it
+first looked — multiple files, design decisions the user should approve, or
+unclear requirements — call enter_plan_mode.  The turn becomes research-only
+so you can investigate and propose a plan for the user to approve.  The
+switch is available once per turn, before the first change."""
 
 _PLAN_INSTRUCTIONS = """\
 ## Current Mode: PLAN (Research)
@@ -76,7 +82,8 @@ style; report what you did; adapt on errors. Ask via ask_user when blocked."""
 
 _COMPACT_EXECUTING = (
     "Mode: EXECUTE — make changes, be concise; track multi-step work with "
-    "todo_write."
+    "todo_write. Before editing, call enter_plan_mode if the task proves "
+    "complex."
 )
 _COMPACT_PLAN = (
     "Mode: PLAN (Research) — READ ONLY, gather context; call propose_plan "

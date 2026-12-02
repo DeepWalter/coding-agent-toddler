@@ -235,11 +235,11 @@ class ContextManager:
     def set_mode(self, mode: str) -> None:
         """Switch the mode-specific instructions mid-conversation.
 
-        Called by the session when one run moves between modes — plan
-        approval is the case today.  The leading system message is rebuilt
-        so the instructions match the phase actually running; the
-        persisted copy is refreshed on the next load, where the first turn
-        rebuilds anyway.
+        Called by the session when one run moves between modes — the model
+        entering plan mode, or plan approval returning to execution.  The
+        leading system message is rebuilt so the instructions match the
+        phase actually running; the persisted copy is refreshed on the next
+        load, where the first turn rebuilds anyway.
 
         An empty buffer only records the mode: the next
         :meth:`prepare_turn` builds from it.
