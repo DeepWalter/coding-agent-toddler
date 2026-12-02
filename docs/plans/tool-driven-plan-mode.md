@@ -20,6 +20,20 @@
 > commit-by-commit **Implementation** section below is the historical
 > staging record; where it conflicts with this revision, the revision wins.
 
+> **Revision 2 — model-initiated entry.** Plan mode is also reachable
+> mid-turn. `enter_plan_mode` is a visible, argument-free `READ` tool armed
+> for the initial `EXECUTING` phase only: a successful
+> `ToolCallEnd(enter_plan_mode)` transitions `EXECUTING → PLAN`,
+> `ContextManager.set_mode("plan")` rebuilds the prompt, gating is pinned
+> `MANUAL`, and the registry swaps `todo_write` out for `propose_plan`.  One
+> plan cycle per turn — entering PLAN deregisters the tool and
+> `_arm_execution` never re-arms it; the next user turn does.  The
+> complexity heuristic (`classify_complexity` and its config constants) is
+> gone: without `--plan` or `/plan`, a turn starts in `EXECUTING` and the
+> model decides whether to plan.  No frontend changes: the call is an
+> ordinary visible card/row, and the mode pill follows the state-machine
+> observer.
+
 ## Context
 
 Plan mode currently runs as two loops. `Planner` owns an
@@ -79,7 +93,8 @@ list).
 
 - Persisting plans or todos across restarts, or replaying them as
   first-class transcript blocks.
-- Re-planning mid-execution.
+- Re-planning after an approved plan (entering plan mode before the first
+  change is supported).
 - Enforcing read-only exploration at the registry level (today it is prompt
   plus `MANUAL` gating; unchanged).
 - An audit trail of what was approved. Todos are a live progress UI and the
@@ -88,7 +103,10 @@ list).
 ## Target flow
 
 ```
-process_turn (one AgentLoop.run, PLAN)
+process_turn (one AgentLoop.run, PLAN — forced or model-entered)
+  ├─ [optional] model calls enter_plan_mode first
+  │    EXECUTING → PLAN, prompt rebuilt, MANUAL pinned,
+  │    propose_plan registered, execution tools dropped
   ├─ explore with read/search tools
   ├─ LLM calls propose_plan({title, plan_markdown})
   ├─ loop pauses (Permission.INTERACT)
