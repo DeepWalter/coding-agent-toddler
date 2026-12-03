@@ -277,7 +277,6 @@ class AgentLoop:
         max_iterations: int | None = None,
         token_budget: int | None = None,
         stream: bool = False,
-        mode: str = "execute",
         request_title: bool = False,
     ) -> AsyncIterator[AgentEvent]:
         """Run the agent loop for a single user request.
@@ -298,9 +297,6 @@ class AgentLoop:
             When ``True``, uses streaming LLM calls with real-time
             token-by-token output (default ``False`` for backward
             compatibility with tests and non-streaming flows).
-        mode:
-            Agent mode hint — ``"execute"`` or ``"plan"``.  Used by the
-            prompt builder to select mode-specific instructions.
         request_title:
             Ask the endpoint to write a conversation title alongside the
             answer.  Kept on across this run's requests until one arrives:
@@ -308,7 +304,9 @@ class AgentLoop:
             it must ask again.  Once received, later requests omit it.
         """
         # --- build/append to the message list via the context ---
-        await self._ctx.prepare_turn(user_input, mode)
+        # The context already carries the phase's prompt mode: the
+        # session sets it before the run and on mid-run transitions.
+        await self._ctx.prepare_turn(user_input)
 
         max_iter = (
             max_iterations

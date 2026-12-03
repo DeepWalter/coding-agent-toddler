@@ -25,11 +25,13 @@ def _ctx() -> ContextManager:
 async def test_mode_switch_replaces_the_system_prompt():
     ctx = _ctx()
     ctx.load([])
-    await ctx.prepare_turn("research this", mode="plan")
+    ctx.set_mode("plan")
+    await ctx.prepare_turn("research this")
     assert ctx.messages[0].role == "system"
     assert "PLAN (Research)" in ctx.messages[0].content
 
-    await ctx.prepare_turn("now do it", mode="execute")
+    ctx.set_mode("execute")
+    await ctx.prepare_turn("now do it")
     assert "Current Mode: EXECUTE" in ctx.messages[0].content
     assert sum(1 for m in ctx.messages if m.role == "system") == 1
     assert [m.content for m in ctx.messages[1:]] == [
@@ -41,9 +43,11 @@ async def test_mode_switch_replaces_the_system_prompt():
 async def test_same_mode_does_not_rebuild_the_prompt():
     ctx = _ctx()
     ctx.load([])
-    await ctx.prepare_turn("one", mode="execute")
+    ctx.set_mode("execute")
+    await ctx.prepare_turn("one")
     system = ctx.messages[0]
-    await ctx.prepare_turn("two", mode="execute")
+    ctx.set_mode("execute")
+    await ctx.prepare_turn("two")
     assert ctx.messages[0] is system
 
 
@@ -51,7 +55,8 @@ async def test_same_mode_does_not_rebuild_the_prompt():
 async def test_set_mode_rebuilds_mid_conversation():
     ctx = _ctx()
     ctx.load([])
-    await ctx.prepare_turn("go", mode="plan")
+    ctx.set_mode("plan")
+    await ctx.prepare_turn("go")
     system = ctx.messages[0]
     ctx.set_mode("execute")
     assert ctx.messages[0] is not system
@@ -64,7 +69,8 @@ async def test_set_mode_rebuilds_mid_conversation():
 async def test_set_mode_to_the_same_mode_is_a_no_op():
     ctx = _ctx()
     ctx.load([])
-    await ctx.prepare_turn("go", mode="execute")
+    ctx.set_mode("execute")
+    await ctx.prepare_turn("go")
     system = ctx.messages[0]
     ctx.set_mode("execute")
     assert ctx.messages[0] is system
@@ -83,7 +89,8 @@ def test_the_execute_prompt_advertises_the_plan_switch():
 async def test_reload_forces_a_rebuild_on_the_next_turn():
     ctx = _ctx()
     ctx.load([Message.system("stale prompt"), Message.user("old")])
-    await ctx.prepare_turn("new", mode="execute")
+    ctx.set_mode("execute")
+    await ctx.prepare_turn("new")
     assert ctx.messages[0].role == "system"
     assert ctx.messages[0].content != "stale prompt"
     assert "Current Mode: EXECUTE" in ctx.messages[0].content

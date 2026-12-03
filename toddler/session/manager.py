@@ -509,6 +509,10 @@ class SessionManager:
         prior_titles = self._get_prior_titles()
         if self._ctx is not None:
             self._ctx.set_cross_conversation_context(prior_titles)
+            # The context owns the prompt mode now: prepare_turn() and
+            # compaction read it from here, not from a run parameter.
+            # Set after the summaries, which a prompt rebuild consumes.
+            self._ctx.set_mode(self._sm.get_mode_hint())
 
         # --- Arm the tools for the phase the turn starts in ---
         if self._sm.is_plan:
@@ -525,7 +529,6 @@ class SessionManager:
         try:
             async for event in self._run_phase(
                 user_input,
-                self._sm.get_mode_hint(),
                 config=config,
                 request_title=request_title,
             ):
@@ -766,7 +769,7 @@ class SessionManager:
         return [title for _, title in summaries]
 
     async def _run_phase(
-        self, user_input: str, mode_hint: str, *, config: TurnConfig,
+        self, user_input: str, *, config: TurnConfig,
         request_title: bool = False,
     ) -> AsyncIterator[AgentEvent]:
         """Run one agent-loop phase and persist afterward.
@@ -781,7 +784,6 @@ class SessionManager:
             config=config,
             max_iterations=self._settings.max_iterations,
             stream=stream,
-            mode=mode_hint,
             request_title=request_title,
         )
 
@@ -857,7 +859,7 @@ class SessionManager:
         if not self._sm.transition(AgentMode.PLAN):
             return
         if self._ctx is not None:
-            self._ctx.set_mode("plan")
+            self._ctx.set_mode(self._sm.get_mode_hint())
         self._arm_plan_phase()
 
     def _arm_plan_phase(self) -> None:
@@ -909,7 +911,7 @@ class SessionManager:
         if not self._sm.transition(AgentMode.EXECUTING):
             return
         if self._ctx is not None:
-            self._ctx.set_mode("execute")
+            self._ctx.set_mode(self._sm.get_mode_hint())
         self._activate_todo_tools()
 
     def _finish_proposal(self, event: ToolCallEnd) -> None:

@@ -114,11 +114,13 @@ class ContextManager:
         # Most-recent compaction result (cleared on load).
         self._last_compaction: CompactionResult | None = None
 
-        # Current mode — set by prepare_turn()/set_mode(), used by
-        # _auto_compact() so the compact system prompt keeps the right
-        # instructions.  ``None`` means "not established since load": the
-        # next prepare_turn() rebuilds, so a prompt read from storage
-        # cannot pin a stale mode.
+        # Current prompt mode — set by set_mode(), which the session
+        # calls before each turn and whenever a run switches modes; used
+        # by prepare_turn()/_auto_compact() so both the live and the
+        # compact system prompts keep the right instructions.  ``None``
+        # means "not established since load": the next set_mode() always
+        # differs and rebuilds, so a prompt read from storage cannot pin
+        # a stale mode.
         self._mode: str | None = None
 
         # Cross-conversation context — set by the session layer before
@@ -233,13 +235,14 @@ class ContextManager:
     # ------------------------------------------------------------------
 
     def set_mode(self, mode: str) -> None:
-        """Switch the mode-specific instructions mid-conversation.
+        """Set the mode-specific instructions for the current phase.
 
-        Called by the session when one run moves between modes — the model
-        entering plan mode, or plan approval returning to execution.  The
-        leading system message is rebuilt so the instructions match the
-        phase actually running; the persisted copy is refreshed on the next
-        load, where the first turn rebuilds anyway.
+        Called by the session before each turn and again when one run
+        moves between modes — the model entering plan mode, or plan
+        approval returning to execution.  The leading system message is
+        rebuilt so the instructions match the phase actually running; the
+        persisted copy is refreshed on the next load, where the first
+        turn rebuilds anyway.
 
         An empty buffer only records the mode: the next
         :meth:`prepare_turn` builds from it.
@@ -256,27 +259,25 @@ class ContextManager:
             )
         )
 
-    async def prepare_turn(
-        self,
-        user_input: str,
-        mode: str = "execute",
-    ) -> None:
+    async def prepare_turn(self, user_input: str) -> None:
         """Prepare the message list for a new agent turn.
+
+        The prompt mode is whatever :meth:`set_mode` last established —
+        the session sets it before the turn and the loop never passes
+        one.  ``"execute"`` applies while nothing has been set.
 
         On the first turn (empty buffer): builds the system prompt (with
         cross-conversation summaries from
         :meth:`set_cross_conversation_context`), then appends *user_input*.
-
-        On a later turn whose mode differs from the previous one, the
-        leading system message is replaced with the new mode's prompt —
-        the old instructions would contradict the phase now running.  A
-        reloaded conversation always rebuilds, because :meth:`load` clears
-        the remembered mode.
+        A reloaded conversation always rebuilds on its first turn:
+        :meth:`load` forgets the mode, so either the session's
+        :meth:`set_mode` or this method rebuilds under the current mode.
 
         After this returns, :attr:`messages` is ready for LLM calls and
         :meth:`append` can be used to add assistant/tool messages.
         """
-        mode_changed = self._mode != mode
+        mode_unset = self._mode is None
+        mode = self._mode or "execute"
         self._mode = mode
 
         if not self._messages:
@@ -286,7 +287,9 @@ class ContextManager:
                 prior_conversation_summaries=self._prior_titles,
             )
             self._messages = [Message.system(sys_text)]
-        elif mode_changed:
+        elif mode_unset:
+            # A buffer loaded from storage carries a prompt whose mode is
+            # unknown.  Rebuild it even if the caller skipped set_mode().
             self._replace_system_messages(
                 self._prompt_builder.build(
                     mode,
