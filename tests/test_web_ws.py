@@ -1425,6 +1425,34 @@ class TestSessionManagement:
             assert replay["conversation"]["sequence_num"] == 2
             assert replay["messages"] == []
 
+    def test_new_conversation_leaves_an_open_plan(self, tmp_path):
+        """A plan left open by a rejected proposal does not follow the
+        user into a new conversation."""
+        llm = make_mock_llm(propose_plan_response(_plan()))
+        app = _app(tmp_path, llm)
+        with TestClient(app) as client, client.websocket_connect("/ws") as ws:
+            ws.receive_json()  # hello
+            ws.send_json({
+                "cmd": "turn",
+                "input": "refactor thing",
+                "force_plan": True,
+            })
+            _wait_for(ws, "agent_paused")
+            ws.send_json({
+                "cmd": "answer_tool",
+                "tool_id": "plan-1",
+                "answers": [{"choice": 1}],
+            })
+            _wait_for(ws, "agent_finished")
+
+            ws.send_json({"cmd": "new_conversation"})
+            _wait_for(ws, "ack")
+            replay = _wait_for(ws, "hello")
+            assert replay["session"]["mode_label"] == "MANUAL"
+            assert replay["session"]["gating_editable"] is True
+            mgr = client.app.state.web.session_mgr
+            assert not mgr.state_machine.is_plan
+
     def test_switch_session_between_sessions_replays_history(self, tmp_path):
         llm = make_mock_llm(
             text_response("Hello from session one."),
@@ -1464,6 +1492,39 @@ class TestSessionManagement:
             contents = [m["content"] for m in replay["messages"]]
             assert "Hello from session one." in contents
             assert "Hello from session two." not in contents
+
+    def test_switch_session_leaves_an_open_plan(self, tmp_path):
+        """Plan mode is session-scoped too: switching must not carry a
+        plan into the other session."""
+        llm = make_mock_llm(propose_plan_response(_plan()))
+        app = _app(tmp_path, llm)
+        with TestClient(app) as client, client.websocket_connect("/ws") as ws:
+            ws.receive_json()  # hello
+            resp = client.post("/api/sessions", json={"title": "other"})
+            assert resp.status_code == 201
+            session_b = resp.json()["id"]
+
+            ws.send_json({
+                "cmd": "turn",
+                "input": "refactor thing",
+                "force_plan": True,
+            })
+            _wait_for(ws, "agent_paused")
+            ws.send_json({
+                "cmd": "answer_tool",
+                "tool_id": "plan-1",
+                "answers": [{"choice": 1}],
+            })
+            _wait_for(ws, "agent_finished")
+
+            ws.send_json({"cmd": "switch_session", "session_id": session_b})
+            _wait_for(ws, "ack")
+            replay = _wait_for(ws, "hello")
+            assert replay["session"]["id"] == session_b
+            assert replay["session"]["mode_label"] == "MANUAL"
+            assert replay["session"]["gating_editable"] is True
+            mgr = client.app.state.web.session_mgr
+            assert not mgr.state_machine.is_plan
 
     def test_switch_session_unknown_session(self, tmp_path):
         llm = make_mock_llm()

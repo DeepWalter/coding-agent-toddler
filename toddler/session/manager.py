@@ -928,6 +928,21 @@ class SessionManager:
         self._registry.deregister(PROPOSE_PLAN_NAME)
 
     # ------------------------------------------------------------------
+    # Conversation scope
+    # ------------------------------------------------------------------
+
+    def _leave_plan_mode(self) -> None:
+        """Drop an open plan and any armed ``/plan`` flag.
+
+        Plan mode is conversation-scoped: switching conversations (or
+        sessions) must not carry a plan — or a pending plan flag — into
+        another transcript.  Observers are notified when a plan was
+        open; the switch paths broadcast a fresh ``hello`` regardless.
+        """
+        self._sm.clear_plan_pending()
+        self._sm.leave_plan()
+
+    # ------------------------------------------------------------------
     # Todo tools
     # ------------------------------------------------------------------
 
@@ -967,8 +982,9 @@ class SessionManager:
             return
 
         # The todo list belongs to the conversation; a new one starts
-        # without any (it is never persisted).
+        # without any (it is never persisted).  Plan mode does too.
         self._todo_state.reset()
+        self._leave_plan_mode()
 
         if title and self._conv:
             self._conv.title = title.strip() or None
@@ -1070,6 +1086,8 @@ class SessionManager:
         conv.status = "active"
         self._conv = conv
         self._todo_state.reset()
+        # The plan belonged to the conversation we are leaving.
+        self._leave_plan_mode()
         await self._activate_context()
 
     async def switch_session(self, session_id: str) -> None:
@@ -1121,9 +1139,11 @@ class SessionManager:
             raise
 
         # Reset the agent so it captures the new context — it holds the
-        # one it was built with.
+        # one it was built with — and the state that belonged to the
+        # session we are leaving.
         self._agent_impl = None
         self._todo_state.reset()
+        self._leave_plan_mode()
 
         if self._ckpt_mgr is not None:
             self._ckpt_mgr.set_session(self._session.id)

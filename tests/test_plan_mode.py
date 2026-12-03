@@ -412,6 +412,52 @@ class TestSessionManagerPlanWorkflow:
         assert session_mgr.state_machine.is_plan
 
     @pytest.mark.asyncio
+    async def test_new_conversation_leaves_an_open_plan(
+        self, session_mgr, llm,
+    ):
+        """Plan mode is conversation-scoped: a new conversation starts
+        without the plan (or an armed /plan flag) the old one carried."""
+        llm._sequence = [_proposal()]
+        gen = session_mgr.process_turn(
+            "refactor the database layer", force_plan=True,
+        )
+        _, paused = await self._until_paused(gen)
+        assert await self._answer(session_mgr, paused, 1) is True
+        await self._collect(gen)
+        assert session_mgr.state_machine.is_plan
+
+        await session_mgr.new_conversation()
+        assert not session_mgr.state_machine.is_plan
+        assert not session_mgr.state_machine.plan_pending
+
+    @pytest.mark.asyncio
+    async def test_new_conversation_clears_a_pending_plan(self, session_mgr):
+        session_mgr.state_machine.flag_plan_pending()
+        await session_mgr.new_conversation()
+        assert not session_mgr.state_machine.plan_pending
+
+    @pytest.mark.asyncio
+    async def test_resume_conversation_leaves_an_open_plan(
+        self, session_mgr, llm,
+    ):
+        """The plan belonged to the conversation we switch away from."""
+        await self._collect(session_mgr.process_turn("fix a typo"))
+        first = session_mgr.conversation.id
+        await session_mgr.new_conversation()
+
+        llm._sequence = [_proposal()]
+        gen = session_mgr.process_turn(
+            "refactor the database layer", force_plan=True,
+        )
+        _, paused = await self._until_paused(gen)
+        assert await self._answer(session_mgr, paused, 1) is True
+        await self._collect(gen)
+        assert session_mgr.state_machine.is_plan
+
+        await session_mgr.resume_conversation(first)
+        assert not session_mgr.state_machine.is_plan
+
+    @pytest.mark.asyncio
     async def test_feedback_reproposes(self, session_mgr, llm):
         llm._sequence = [
             _proposal(_mock_plan(), tool_id="plan-1"),
