@@ -290,7 +290,7 @@ class SlashCommandDispatcher:
         Without arguments, shows the current workflow mode and permission
         gating mode.  ``plan`` flags the next message for plan mode (same
         as ``/plan``).  ``manual`` and ``auto`` set the permission gating
-        mode.
+        mode and leave an open plan.
         """
         sub = args.strip().lower()
 
@@ -310,8 +310,8 @@ class SlashCommandDispatcher:
             )
 
         if sub in ("m", "manual"):
+            self._leave_plan()
             self._session_mgr.set_permission_mode(PermissionMode.MANUAL)
-            self._clear_plan_pending()
             return CommandResult(
                 continue_repl=True,
                 changed=True,
@@ -319,8 +319,8 @@ class SlashCommandDispatcher:
             )
 
         if sub in ("a", "auto"):
+            self._leave_plan()
             self._session_mgr.set_permission_mode(PermissionMode.AUTO)
-            self._clear_plan_pending()
             return CommandResult(
                 continue_repl=True,
                 changed=True,
@@ -335,9 +335,16 @@ class SlashCommandDispatcher:
             ),
         )
 
-    def _clear_plan_pending(self) -> None:
-        """Clear any pending plan flag so the next turn starts in execute mode."""
-        self._session_mgr.state_machine.clear_plan_pending()
+    def _leave_plan(self) -> None:
+        """Leave plan mode: clear the pending flag and end an open plan.
+
+        ``/mode manual|auto`` is the explicit way out.  Without
+        ``leave_plan`` an open plan — left by a rejected or cancelled
+        plan turn — would resume on the next message.
+        """
+        sm = self._session_mgr.state_machine
+        sm.clear_plan_pending()
+        sm.leave_plan()
 
     async def _cmd_model(self, args: str) -> CommandResult:
         """``/model [slot]`` — show or switch the model slot.

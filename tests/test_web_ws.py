@@ -1701,6 +1701,41 @@ class TestSlashCommands:
             assert "**Gating:** AUTO" in notice["message"]
             assert client.app.state.web.session_mgr.permission_mode.value == "auto"
 
+    def test_mode_auto_leaves_an_open_plan(self, tmp_path):
+        """A plan left open by a rejected proposal is ended by
+        ``/mode auto`` — the explicit exit, as in the CLI."""
+        llm = make_mock_llm(propose_plan_response(_plan()))
+        app = _app(tmp_path, llm)
+        with TestClient(app) as client, client.websocket_connect("/ws") as ws:
+            ws.receive_json()  # hello
+            ws.send_json({
+                "cmd": "turn",
+                "input": "refactor thing",
+                "force_plan": True,
+            })
+            _wait_for(ws, "agent_paused")
+            ws.send_json({
+                "cmd": "answer_tool",
+                "tool_id": "plan-1",
+                "answers": [{"choice": 1}],
+            })
+            _wait_for(ws, "agent_finished")
+
+            ws.send_json({"cmd": "turn", "input": "/mode auto"})
+            info = None
+            for _ in range(20):
+                frame = ws.receive_json()
+                if (
+                    frame["type"] == "session_info"
+                    and frame["session"]["permission_mode"] == "auto"
+                ):
+                    info = frame
+                    break
+            assert info is not None
+            mgr = client.app.state.web.session_mgr
+            assert not mgr.state_machine.is_plan
+            assert mgr.permission_mode.value == "auto"
+
     def test_mode_does_not_clear_previous_notices(self, tmp_path):
         """Regression: /help then /mode must not wipe the console.
 
