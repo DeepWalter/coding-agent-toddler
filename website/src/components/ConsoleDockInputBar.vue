@@ -8,9 +8,10 @@ const props = defineProps<{
   busy: boolean
   connected: boolean
   mode: Mode
-  /** False while a plan is explored/proposed/awaiting approval — gating
-   *  is pinned to manual until the plan is approved, so the pill is
-   *  frozen (see server session_info.gating_editable). */
+  /** False while a plan turn is in flight — gating is pinned to manual
+   *  until the plan is approved, so the pill is frozen (see server
+   *  session_info.gating_editable).  An open plan between turns stays
+   *  editable, so picking manual/auto can leave it. */
   gatingEditable: boolean
   /** True while a plan is pending or a plan turn is in flight — the pill
    *  reads "plan" instead of the gating mode (plan is not a gating mode). */

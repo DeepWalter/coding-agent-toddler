@@ -57,15 +57,20 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 
-def session_payload(mgr: SessionManager, cwd: str) -> dict:
+def session_payload(
+    mgr: SessionManager, cwd: str, *, busy: bool = False,
+) -> dict:
     """Session fields shared by the ``hello`` and ``session_info`` frames.
 
     Everything here is read from the manager rather than captured at
     startup, so a frame cannot carry a model the session has moved off.
 
-    ``gating_editable`` is False while the turn is in ``PLAN`` — gating is
-    pinned to manual until the plan is approved, so the frontend's pill is
-    frozen.
+    ``gating_editable`` is False while a plan turn runs — gating is
+    pinned to manual until the plan is approved, so the frontend's pill
+    is frozen.  An open plan *between* turns (a rejected or cancelled
+    proposal) stays editable: picking manual or auto is how the user
+    leaves it.  The caller passes *busy* because only the runner knows
+    whether a turn holds the lock.
 
     ``model`` is the *spec* the conversation runs with, and ``model_slots``
     the slots it could be switched to — each with the context window its
@@ -82,7 +87,7 @@ def session_payload(mgr: SessionManager, cwd: str) -> dict:
         "title": session.title if session else None,
         "mode_label": mgr.mode_label,
         "permission_mode": mgr.permission_mode.value,
-        "gating_editable": not sm.is_plan,
+        "gating_editable": not (sm.is_plan and busy),
         "context_usage_pct": mgr.context_usage_pct,
         "model": mgr.model,
         "model_slot": mgr.model_slot,
@@ -110,7 +115,9 @@ def conversation_payload(mgr: SessionManager) -> dict:
     }
 
 
-def session_info_frame(mgr: SessionManager, cwd: str) -> dict:
+def session_info_frame(
+    mgr: SessionManager, cwd: str, *, busy: bool = False,
+) -> dict:
     """Session/conversation metadata update without a transcript replay.
 
     Broadcast after slash commands that mutate session state but keep
@@ -120,7 +127,7 @@ def session_info_frame(mgr: SessionManager, cwd: str) -> dict:
     """
     return {
         "type": "session_info",
-        "session": session_payload(mgr, cwd),
+        "session": session_payload(mgr, cwd, busy=busy),
         "conversation": conversation_payload(mgr),
     }
 
@@ -290,7 +297,9 @@ class TurnRunner:
         their pill, badge, and frozen-gating state without a transcript
         replay.  No-op for the CLI, where nobody subscribes.
         """
-        self.broadcast(session_info_frame(self._session_mgr, self._cwd))
+        self.broadcast(session_info_frame(
+            self._session_mgr, self._cwd, busy=self.busy,
+        ))
 
     async def _run(self, user_input: str, *, force_plan: bool) -> None:
         """Consume the ``process_turn`` generator and broadcast its events.
@@ -364,3 +373,11 @@ class TurnRunner:
             self._paused_snapshot = None
             self.broadcast({"type": "state", "busy": False})
             self._lock.release()
+            # An open plan survives the turn, and the last session_info
+            # was sent while the turn was still running (gating frozen).
+            # Refresh it now that the lock is free so the pill is
+            # editable again — picking manual/auto is the way out.
+            if self._session_mgr.state_machine.is_plan:
+                self.broadcast(session_info_frame(
+                    self._session_mgr, self._cwd,
+                ))

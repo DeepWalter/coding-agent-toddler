@@ -467,6 +467,11 @@ class SessionManager:
         for the user's decision, then execute.  Other turns go straight to
         execution.
 
+        Plan mode survives a turn that ends without an approval (a
+        rejected proposal, a cancelled pause, or a plain end of turn), so
+        the next message keeps planning.  The machine settles in FINISHED
+        only when a non-plan turn ends normally.
+
         Yields :class:`AgentEvent` objects for the CLI to render.  The loop
         always ends with a terminal event (:class:`AgentFinished`,
         :class:`AgentCancelled`, or a fatal error) — the CLI stops the
@@ -496,7 +501,8 @@ class SessionManager:
             request_title = True
 
         # --- Choose the turn's starting mode ---
-        self._sm.reset()
+        # An open plan resumes here; begin_turn normalizes every other
+        # leftover (FINISHED, or an interrupted EXECUTING) itself.
         self._sm.begin_turn(force_plan=force_plan)
 
         # --- Collect prior conversation summaries ---
@@ -511,6 +517,11 @@ class SessionManager:
             self._activate_todo_tools()
             self._activate_plan_entry_tool()
 
+        # A turn settles the machine only when it ends normally outside
+        # PLAN.  An interrupted turn (cancelled, or stopped because the
+        # user denied the calls) keeps the mode it ran in, and an open
+        # plan outlives its turn — the next message continues planning.
+        finished_normally = False
         try:
             async for event in self._run_phase(
                 user_input,
@@ -554,28 +565,34 @@ class SessionManager:
                         stopped=True,
                     )
 
+                if isinstance(event, AgentFinished):
+                    finished_normally = not event.stopped
+                elif isinstance(event, AgentCancelled):
+                    finished_normally = False
+
                 yield event
         finally:
             self._deactivate_todo_tools()
             self._deactivate_plan_entry_tool()
             self._deactivate_plan_exploration()
 
-        self._sm.mark_finished()
+        if finished_normally and not self._sm.is_plan:
+            self._sm.mark_finished()
 
     async def cancel_turn(self) -> list[ToolCallEnd]:
         """Record a cancelled turn, repair state, and persist it.
 
-        Resets the state machine to IDLE — a cancelled turn leaves it
-        mid-plan, which would keep the web UI's mode pill frozen — and
-        repairs the in-memory context: the partial messages stay so the
-        next turn can continue from them, a dangling assistant
-        ``tool_use`` is answered with a cancelled ``tool_result``, and
-        a cancellation marker is appended so the model knows the
-        previous turn was cut short.  The repair is persisted
-        immediately via :meth:`save` — the cancelled turn survives a
-        restart instead of waiting for the next turn's ``save()``.
-        Observers are notified like a transition so the web UI
-        unfreezes.
+        The state machine keeps the mode it was in — a plan cancelled
+        mid-approval stays open, so the next message resumes planning
+        instead of dropping to execution.  It repairs the in-memory
+        context: the partial messages stay so the next turn can continue
+        from them, a dangling assistant ``tool_use`` is answered with a
+        cancelled ``tool_result``, and a cancellation marker is appended
+        so the model knows the previous turn was cut short.  The repair
+        is persisted immediately via :meth:`save` — the cancelled turn
+        survives a restart instead of waiting for the next turn's
+        ``save()``.  Observers are notified so the web UI picks up the
+        surviving mode and its own busy state.
 
         Returns one :class:`ToolCallEnd` per dangling call the repair
         answered — the same cancelled result the saved transcript
@@ -588,7 +605,6 @@ class SessionManager:
             else []
         )
         await self.save()
-        self._sm.reset()
         self._sm.notify_observers()
         return [
             ToolCallEnd(

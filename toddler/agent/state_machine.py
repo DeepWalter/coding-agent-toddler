@@ -1,4 +1,4 @@
-"""Agent state machine — mode management for a turn.
+"""Agent state machine — mode management across turns.
 
 Covers all operational states and valid transitions.  Provides the
 plan-mode workflow (explore → propose → approve → execute): the user asks
@@ -9,6 +9,15 @@ The plan data model and the proposal/approval workflow live with their
 tools; the state machine only tracks the current operational mode and
 validates transitions.
 
+Plan mode is *sticky across turns*: a plan turn that ends without an
+approval — the user denied the proposal, cancelled the pause, or the
+model simply ended the turn — leaves the machine in ``PLAN``, and the
+next user message continues planning.  Only an approved plan (which
+moves the turn to ``EXECUTING``) or an explicit ``/mode manual|auto``
+(see :meth:`AgentStateMachine.leave_plan`) ends it.  A turn that ends
+normally outside ``PLAN`` settles in ``FINISHED``; an interrupted turn
+keeps its mode too.
+
 State diagram (see ``docs/plans/plan.md``):
 
 ```
@@ -17,7 +26,8 @@ State diagram (see ``docs/plans/plan.md``):
                └──► PLAN ◄────────┘   (enter_plan_mode, mid-turn)
                       │
                       ├──► EXECUTING   (approved)
-                      └──► FINISHED    (rejected / ended)
+                      ├──► PLAN        (next turn after reject/cancel)
+                      └──► FINISHED    (left via /mode manual|auto)
 ```
 """
 
@@ -243,11 +253,14 @@ class AgentStateMachine:
     def begin_turn(self, *, force_plan: bool = False) -> AgentMode:
         """Pick the mode a new turn starts in and transition to it.
 
-        This is the main entry point for the CLI layer.  Plan mode is
-        entered only when the user asked for it — *force_plan*
-        (``--plan``) or the pending ``/plan`` flag.  Otherwise the turn
-        starts in EXECUTING, where the model may still enter plan mode
-        mid-turn with ``enter_plan_mode``.
+        This is the main entry point for the CLI layer.  An open plan
+        survives from the previous turn — a plan turn that ended without
+        an approval leaves the machine in PLAN and the next message
+        continues it, no flag required.  Otherwise plan mode is entered
+        only when the user asked for it: *force_plan* (``--plan``) or the
+        pending ``/plan`` flag.  Otherwise the turn starts in EXECUTING,
+        where the model may still enter plan mode mid-turn with
+        ``enter_plan_mode``.
 
         Parameters
         ----------
@@ -263,18 +276,31 @@ class AgentStateMachine:
         should_plan = force_plan or self._plan_pending
         self._plan_pending = False  # consume the flag
 
+        # The sticky-plan rule: an open plan resumes as-is.  An explicit
+        # flag only matters when no plan is already open.
+        if self._mode is AgentMode.PLAN:
+            return self._mode
+
+        # FINISHED (a normal end) and EXECUTING (an interrupted end)
+        # leftovers normalize through IDLE before the new mode is chosen.
+        if self._mode is not AgentMode.IDLE:
+            self.reset()
+
         target = AgentMode.PLAN if should_plan else AgentMode.EXECUTING
         self.transition(target)
         return self._mode
 
     def reset(self) -> None:
-        """Reset to IDLE for the next user turn.
+        """Reset to IDLE, discarding the leftover mode (an open plan included).
 
-        Runs at the start of every turn, where the machine is already
-        stopped (IDLE or FINISHED) and the UI payload is unchanged, so
-        observers are *not* notified — unlike :meth:`transition`.
-        Callers that reset mid-flight (the web runner's cancel path)
-        notify observers explicitly.
+        :meth:`begin_turn` calls this to normalize a FINISHED (or
+        interrupted EXECUTING) leftover before choosing the new turn's
+        mode.  An open PLAN is returned by ``begin_turn`` as-is instead,
+        so a plan survives across messages until it is approved or
+        :meth:`leave_plan` is called.
+
+        Observers are *not* notified — unlike :meth:`transition`.  This
+        runs between turns, where the mode is not live.
         """
         self._mode = AgentMode.IDLE
         self._previous_mode = None
@@ -303,6 +329,20 @@ class AgentStateMachine:
         starts in execute mode rather than plan mode.
         """
         self._plan_pending = False
+
+    def leave_plan(self) -> bool:
+        """End an open plan without a decision — the user left plan mode.
+
+        A plan turn that ends without an approval (rejected, cancelled,
+        or ended normally) keeps the machine in PLAN so the next message
+        continues planning.  ``/mode manual|auto`` — and the web mode
+        picker's equivalent — call this to drop it.  Returns ``True``
+        when a plan was open.
+        """
+        if self._mode is not AgentMode.PLAN:
+            return False
+        self.transition(AgentMode.FINISHED)
+        return True
 
     # ------------------------------------------------------------------
     # Mode → system prompt mapping

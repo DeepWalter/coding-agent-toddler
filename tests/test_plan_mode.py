@@ -65,6 +65,32 @@ class TestAgentStateMachineTransitions:
         sm.begin_turn(force_plan=True)
         assert sm.transition(AgentMode.FINISHED) is True
 
+    def test_begin_turn_resumes_an_open_plan(self, sm):
+        """A plan left open by the previous turn starts the next one."""
+        sm.begin_turn(force_plan=True)
+        assert sm.begin_turn() == AgentMode.PLAN
+        assert sm.current_mode == AgentMode.PLAN
+
+    def test_leave_plan_returns_the_next_turn_to_executing(self, sm):
+        """The explicit exit (``/mode manual|auto``) ends an open plan."""
+        sm.begin_turn(force_plan=True)
+        assert sm.leave_plan() is True
+        assert sm.current_mode == AgentMode.FINISHED
+        assert sm.begin_turn() == AgentMode.EXECUTING
+
+    def test_leave_plan_is_a_noop_without_a_plan(self, sm):
+        sm.begin_turn()
+        assert sm.leave_plan() is False
+        assert sm.current_mode == AgentMode.EXECUTING
+
+    def test_begin_turn_normalizes_an_interrupted_executing_turn(self, sm):
+        """An interrupted EXECUTING turn keeps its mode; the next turn
+        normalizes it and starts fresh."""
+        sm.begin_turn()
+        assert sm.begin_turn() == AgentMode.EXECUTING
+        sm.flag_plan_pending()
+        assert sm.begin_turn() == AgentMode.PLAN
+
     def test_mark_finished_from_executing(self, sm):
         sm.begin_turn()
         sm.mark_finished()
@@ -252,6 +278,8 @@ class TestSessionManagerPlanWorkflow:
         events = await self._collect(session_mgr.process_turn("fix a typo"))
         assert not any(isinstance(e, AgentPaused) for e in events)
         assert len([e for e in events if isinstance(e, AgentFinished)]) == 1
+        # A plain turn that ends normally settles the machine.
+        assert session_mgr.state_machine.current_mode == AgentMode.FINISHED
 
     @pytest.mark.asyncio
     async def test_plan_mode_pauses_on_an_ordinary_gate(self, session_mgr, llm):
@@ -344,6 +372,44 @@ class TestSessionManagerPlanWorkflow:
         assert len(finished) == 1
         assert finished[0].stopped is True
         assert finished[0].reason == "Plan rejected by user."
+        # The rejected plan stays open for the next message.
+        assert session_mgr.state_machine.is_plan
+
+    @pytest.mark.asyncio
+    async def test_denied_plan_resumes_on_the_next_turn(
+        self, session_mgr, llm,
+    ):
+        llm._sequence = [
+            _proposal(tool_id="plan-1"),
+            _proposal(_mock_plan(title="Revised"), tool_id="plan-2"),
+            text_response("Executing plan."),
+        ]
+        gen = session_mgr.process_turn(
+            "refactor the database layer", force_plan=True,
+        )
+        _, paused = await self._until_paused(gen)
+        assert await self._answer(session_mgr, paused, 1) is True
+        await self._collect(gen)
+
+        # No force_plan: the open plan resumes and re-proposes.
+        gen = session_mgr.process_turn("continue")
+        _, paused = await self._until_paused(gen)
+        assert paused is not None
+        assert paused.tool_id == "plan-2"
+        assert await self._answer(session_mgr, paused, 0) is True
+        await self._collect(gen)
+
+    @pytest.mark.asyncio
+    async def test_plan_turn_ending_without_a_decision_stays_plan(
+        self, session_mgr, llm,
+    ):
+        """A model that ends its plan turn in prose (no proposal) leaves
+        the plan open — the next message is still a plan turn."""
+        llm._sequence = [text_response("What should I change first?")]
+        await self._collect(session_mgr.process_turn(
+            "refactor the database layer", force_plan=True,
+        ))
+        assert session_mgr.state_machine.is_plan
 
     @pytest.mark.asyncio
     async def test_feedback_reproposes(self, session_mgr, llm):
@@ -435,6 +501,8 @@ class TestSessionManagerPlanWorkflow:
         ) is True
         remaining = await self._collect(gen)
         assert any(isinstance(e, AgentCancelled) for e in remaining)
+        # Cancelling the pause keeps the plan open.
+        assert session_mgr.state_machine.is_plan
 
     @pytest.mark.asyncio
     async def test_todo_updates_during_execution(self, session_mgr, llm):

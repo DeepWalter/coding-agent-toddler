@@ -78,6 +78,7 @@ def _hello_frame(state: WebAppState) -> dict:
         "type": "hello",
         "session": session_payload(
             state.session_mgr, str(state.repo_root),
+            busy=state.runner.busy,
         ),
         "conversation": conversation_payload(state.session_mgr),
         "busy": state.runner.busy,
@@ -312,19 +313,27 @@ async def _cmd_set_mode(
     else:
         # A live gating flip — a single synchronous set read per tool
         # approval, so no busy lock is needed (same as answer_tool).
-        # The plan workflow pins gating to manual until the plan is
+        # A plan turn in flight pins gating to manual until the plan is
         # approved: reject flips while it is explored, proposed, or
-        # awaiting approval; idle and the execution phases allow them.
+        # awaiting approval.  An open plan between turns (left by a
+        # rejected or cancelled proposal) is editable and manual/auto
+        # leaves it — the same exit as ``/mode manual|auto``.
         sm = mgr.state_machine
         if sm.is_plan:
-            await _send_error(
-                websocket, "frozen",
-                "Gating is fixed to manual until the plan is approved.",
-            )
-            return
-        # ``/mode manual|auto`` clears an explicit plan flag.
-        sm.clear_plan_pending()
-        mgr.set_permission_mode(PermissionMode(mode))
+            async with state.runner.mutation_guard() as acquired:
+                if not acquired:
+                    await _send_error(
+                        websocket, "frozen",
+                        "Gating is fixed to manual until the plan is approved.",
+                    )
+                    return
+                sm.clear_plan_pending()
+                sm.leave_plan()
+                mgr.set_permission_mode(PermissionMode(mode))
+        else:
+            # ``/mode manual|auto`` clears an explicit plan flag.
+            sm.clear_plan_pending()
+            mgr.set_permission_mode(PermissionMode(mode))
     await websocket.send_json(_ack_frame("set_mode", True))
     # Broadcast the new mode_label/permission_mode so every tab's pill
     # (and the status bar) updates — the ack alone leaves other tabs stale.

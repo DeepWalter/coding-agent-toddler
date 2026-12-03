@@ -1005,9 +1005,10 @@ class TestPlanFlow:
             _wait_for(ws, "ack")
             _wait_for(ws, "agent_finished")
 
-    def test_cancel_plan_turn_unfreezes_pill(self, tmp_path):
-        """Cancelling a plan turn resets the machine to IDLE, so the
-        frozen pill unfreezes — mode_label drops back to the gate."""
+    def test_cancel_plan_turn_keeps_plan_mode(self, tmp_path):
+        """Cancelling a plan turn keeps the open plan — the next message
+        still plans.  The frozen gate control unfreezes once the lock is
+        free, because picking manual/auto is how the user leaves."""
         llm = make_mock_llm(
             propose_plan_response(_plan()),
         )
@@ -1026,9 +1027,8 @@ class TestPlanFlow:
             _wait_for(ws, "agent_paused")
 
             ws.send_json({"cmd": "cancel"})
-            # Any order: the ack, the reset's session_info (the machine
-            # is back to IDLE — pill unfrozen), the turn_cancelled
-            # broadcast, and the busy reset.
+            # Any order: the ack, the cancel's session_info, the
+            # turn_cancelled broadcast, and the busy reset.
             frames = []
             for _ in range(6):
                 frame = ws.receive_json()
@@ -1036,12 +1036,97 @@ class TestPlanFlow:
                 if frame["type"] == "state" and frame["busy"] is False:
                     break
             assert "turn_cancelled" in [f["type"] for f in frames]
-            infos = [f for f in frames if f["type"] == "session_info"]
-            assert any(
-                f["session"]["mode_label"] == "MANUAL"
-                and f["session"]["gating_editable"] is True
-                for f in infos
-            )
+
+            # The plan survives the cancel; the idle gate is editable.
+            info = _wait_for(ws, "session_info")
+            assert info["session"]["mode_label"] == "PLAN"
+            assert info["session"]["gating_editable"] is True
+            mgr = client.app.state.web.session_mgr
+            assert mgr.state_machine.is_plan
+
+    def test_denied_plan_resumes_on_the_next_turn(self, tmp_path):
+        """A denied plan leaves the machine in PLAN, so a plain message
+        (no force_plan, no /plan) proposes again."""
+        llm = make_mock_llm(
+            propose_plan_response(_plan(), tool_id="plan-1"),
+            propose_plan_response(
+                Plan(title="Revised", markdown="## Revised\n\n1. Go."),
+                tool_id="plan-2",
+            ),
+            text_response("Executing."),
+        )
+        app = _app(tmp_path, llm)
+        with TestClient(app) as client, client.websocket_connect("/ws") as ws:
+            ws.receive_json()  # hello
+            ws.send_json({
+                "cmd": "turn",
+                "input": "refactor thing",
+                "force_plan": True,
+            })
+            paused = _wait_for(ws, "agent_paused")
+            assert paused["tool_id"] == "plan-1"
+            ws.send_json({
+                "cmd": "answer_tool",
+                "tool_id": "plan-1",
+                "answers": [{"choice": 1}],
+            })
+            finished = _wait_for(ws, "agent_finished")
+            assert finished["reason"] == "Plan rejected by user."
+
+            # No force_plan: the open plan resumes for the new message.
+            ws.send_json({"cmd": "turn", "input": "continue"})
+            paused = _wait_for(ws, "agent_paused")
+            assert paused["tool_id"] == "plan-2"
+
+            ws.send_json({
+                "cmd": "answer_tool",
+                "tool_id": "plan-2",
+                "answers": [{"choice": 0}],
+            })
+            _wait_for(ws, "ack")
+            _wait_for(ws, "agent_finished")
+
+    def test_set_mode_leaves_an_idle_open_plan(self, tmp_path):
+        """After a rejected plan the idle pill is editable, and picking
+        auto leaves plan mode — the same exit as /mode auto."""
+        llm = make_mock_llm(propose_plan_response(_plan()))
+        app = _app(tmp_path, llm)
+        with TestClient(app) as client, client.websocket_connect("/ws") as ws:
+            ws.receive_json()  # hello
+            ws.send_json({
+                "cmd": "turn",
+                "input": "refactor thing",
+                "force_plan": True,
+            })
+            _wait_for(ws, "agent_paused")
+            ws.send_json({
+                "cmd": "answer_tool",
+                "tool_id": "plan-1",
+                "answers": [{"choice": 1}],
+            })
+            _wait_for(ws, "agent_finished")
+
+            # The end-of-turn refresh lifts the freeze on the open plan.
+            for _ in range(10):
+                info = _wait_for(ws, "session_info")
+                if info["session"]["gating_editable"] is True:
+                    break
+            assert info["session"]["mode_label"] == "PLAN"
+
+            ws.send_json({"cmd": "set_mode", "mode": "auto"})
+            ack = _wait_for(ws, "ack")
+            assert ack["accepted"] is True
+            mgr = client.app.state.web.session_mgr
+            assert mgr.permission_mode.value == "auto"
+            assert not mgr.state_machine.is_plan
+            # Leave-plan and the gating flip each broadcast; wait for the
+            # frame that carries both.
+            for _ in range(10):
+                info = _wait_for(ws, "session_info")
+                if info["session"]["permission_mode"] == "auto":
+                    break
+            assert info["session"]["mode_label"] == "AUTO"
+            assert info["session"]["gating_editable"] is True
 
     def test_cancel_appends_marker_to_next_turn_context(self, tmp_path):
         """A cancelled turn leaves a marker in the context — the next
@@ -1180,6 +1265,13 @@ class TestPlanFlow:
             # The proposal was the only request: the denial ends the turn
             # before another LLM call.
             assert llm.call_count == 1
+
+            # A rejected plan leaves the plan open for the next message.
+            for _ in range(10):
+                info = _wait_for(ws, "session_info")
+                if info["session"]["gating_editable"] is True:
+                    break
+            assert info["session"]["mode_label"] == "PLAN"
 
 
 # ============================================================================
