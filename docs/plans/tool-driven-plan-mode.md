@@ -125,9 +125,18 @@ process_turn (one AgentLoop.run, PLAN — forced or model-entered)
   approve this call … They asked you to change it: …"); the model revises
   and calls `propose_plan` again in the same loop.
 - **Reject outright** → `DENY`; when it is the only call in the message,
-  `all_denied` ends the turn with `AgentFinished(stopped=True)`.
+  `all_denied` ends the turn with `AgentFinished(stopped=True)`.  The
+  rejected plan stays open.
 - **Cancel** → the loop's existing `AgentCancelled` path and the session's
-  cancel repair, unchanged.
+  cancel repair.  The cancelled plan stays open.
+- **Plan mode is sticky across turns**: a plan turn that ends without an
+  approval — rejected, cancelled, or simply ended in prose — leaves the
+  state machine in `PLAN`, and the next user message continues planning
+  with `propose_plan` still armed.  Only an approved plan (`PLAN →
+  EXECUTING`) or an explicit `/mode manual|auto` (`PLAN → FINISHED`, the
+  same command the web mode picker sends) closes it.  Outside `PLAN`, a
+  turn that ends normally settles in `FINISHED`; an interrupted turn
+  (cancelled or all-denied) keeps its mode as well.
 
 ## What the ordinary gate reuses
 
@@ -560,6 +569,11 @@ in the editor when proposed, and the title-only card reopens it.
   `FatalAgentError`.
 - Reject-outright is the loop's all-denied end; the session rewrites the
   reason to `"Plan rejected by user."` while the mode is `PLAN`.
+- Plan mode persists across turns.  A rejected or cancelled plan is not a
+  dead end: the user's next message is another plan turn, and
+  `/mode manual|auto` is the explicit exit.  The web pill stays on `PLAN`
+  between turns but its gate control is editable then, so the picker is
+  another way out; during a plan turn it stays frozen.
 - Plan approval is an ordinary gate: the frontends send `answer_tool` with
   the plan's tool id.  The "approve and run automatic" row is gone until
   permission-changing choices are designed.
