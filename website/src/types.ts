@@ -376,6 +376,10 @@ export interface ConsoleState {
   session: SessionInfo | null
   conversation: ConversationInfo | null
   paused: Paused | null
+  /** The session's current todo list — the latest `todo_update` (or the
+   *  `hello` snapshot).  Not every update prints a block; the dock's
+   *  plan warning reads this snapshot, not the printed trail. */
+  todos: TodoItem[]
 }
 
 // ---------------------------------------------------------------------------

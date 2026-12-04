@@ -35,6 +35,7 @@ export function initialState(): ConsoleState {
     session: null,
     conversation: null,
     paused: null,
+    todos: [],
   }
 }
 
@@ -133,6 +134,9 @@ function apply(s: ConsoleState, action: ConsoleAction): void {
       s.session = action.session
       s.conversation = action.conversation
       s.busy = action.busy
+      // The snapshot is authoritative for the live list — the printed
+      // trail below is history.
+      s.todos = action.todos ?? []
       // Resume a mid-approval reconnect — but only while actually
       // paused; the snapshot can outlive the turn by a race.
       s.paused = action.busy && action.paused
@@ -307,6 +311,9 @@ function apply(s: ConsoleState, action: ConsoleAction): void {
       // prose and thought the way a visible tool call would.
       closeThinking(s)
       closeAssistant(s)
+      // The live snapshot, whether or not this update prints a block:
+      // the input dock's plan warning reads it.
+      s.todos = action.todos
       // Print a checklist at the moments worth reading: an item starting,
       // or the whole list done.  A completion that is not the last only
       // moves one box, which the next snapshot shows anyway.

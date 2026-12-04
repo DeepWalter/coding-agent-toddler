@@ -28,7 +28,7 @@ from toddler.cli.commands import SlashCommandDispatcher
 from toddler.cli.input_handler import InputHandler
 from toddler.cli.renderer import create_renderer
 from toddler.config.settings import Settings
-from toddler.session.manager import SessionManager
+from toddler.session.manager import PLAN_TODO_WARNING, SessionManager
 from toddler.tools.prompts import ChoiceLevel, ChoiceType, PromptAnswer
 
 logger = logging.getLogger(__name__)
@@ -143,6 +143,10 @@ class CLIApp:
                     model=self._session_mgr.model,
                     context_usage_pct=self._session_mgr.context_usage_pct,
                 )
+                # A plan turn starting with unfinished todos will clear
+                # them; say so above the prompt before the input is typed.
+                if self._session_mgr.plan_todo_warning:
+                    self._renderer.warning(PLAN_TODO_WARNING)
                 try:
                     user_input = await self._input.prompt()
                 except KeyboardInterrupt:
@@ -187,6 +191,10 @@ class CLIApp:
         """
         try:
             await self._resolve_session(session_id, new_session=new_session)
+            # No input dock in a one-shot: print the notice rather than
+            # warn above a prompt that will not appear.
+            if self._session_mgr.plan_todo_warning_for(force_plan=force_plan):
+                self._renderer.info(PLAN_TODO_WARNING)
             await self._run_agent_turn(query, force_plan=force_plan)
             # Persist after one-shot turn.
             await self._session_mgr.save()

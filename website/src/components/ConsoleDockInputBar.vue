@@ -16,6 +16,9 @@ const props = defineProps<{
   /** True while a plan is pending or a plan turn is in flight — the pill
    *  reads "plan" instead of the gating mode (plan is not a gating mode). */
   inPlan: boolean
+  /** True while the next message starts PLAN with unfinished todos — the
+   *  send clears the list, so the bar says so before it happens. */
+  planTodoWarning: boolean
   model: string
   /** The slot the model was picked by — which row the picker highlights. */
   modelSlot: string
@@ -219,6 +222,16 @@ onMounted(() => {
 
 <template>
   <div class="input-bar">
+    <!-- The next message starts a PLAN turn and clears the open todo
+         list; warn before it is sent, not after. -->
+    <div
+      v-if="planTodoWarning"
+      class="input-bar-plan-warning"
+      role="status"
+    >
+      Plan mode has unfinished todos. Your next message will clear the
+      list; switch to manual/auto to keep it.
+    </div>
     <textarea
       ref="textareaEl"
       v-model="draft"
