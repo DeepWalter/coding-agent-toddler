@@ -1,5 +1,16 @@
 # Tool-Driven Plan Mode
 
+> **Revision 3 — static prefix.** The context-caching refactor
+> (`docs/plans/static-prefix-caching.md`) removed the prompt rebuild and the
+> registry swap described below. The system prompt and the 15-tool registry
+> are now byte-stable for the life of a conversation; the live mode and todo
+> list ride a request-only `<system-reminder>` on the last message, and a
+> `ToolAvailabilityPolicy` refuses a call the current mode does not allow.
+> `ContextManager.set_mode`, `build_compact`,
+> `get_system_prompt_extension`, the phase tool swaps, and
+> `BaseTool.in_default_registry` are gone. Where this document describes
+> them, the static-prefix design wins.
+
 > **Revision — final implementation.** The approved design changed after this
 > plan was first written: plan approval is now an ordinary tool gate.
 > `PlanProposed`, `SessionManager.approve_plan` / `reject_plan`, the
@@ -21,13 +32,12 @@
 > staging record; where it conflicts with this revision, the revision wins.
 
 > **Revision 2 — model-initiated entry.** Plan mode is also reachable
-> mid-turn. `enter_plan_mode` is a visible, argument-free `READ` tool armed
-> for the initial `EXECUTING` phase only: a successful
-> `ToolCallEnd(enter_plan_mode)` transitions `EXECUTING → PLAN`,
-> `ContextManager.set_mode("plan")` rebuilds the prompt, gating is pinned
-> `MANUAL`, and the registry swaps `todo_write` out for `propose_plan`.  One
-> plan cycle per turn — entering PLAN deregisters the tool and
-> `_arm_execution` never re-arms it; the next user turn does.  The
+> mid-turn. `enter_plan_mode` is a visible, argument-free `READ` tool: a
+> successful `ToolCallEnd(enter_plan_mode)` transitions `EXECUTING → PLAN`
+> and pins gating `MANUAL`.  (Under Revision 3 the prompt and registry do
+> not change; availability is evaluated per call.)  One plan cycle per
+> turn — a per-turn counter, checked by the availability policy; the next
+> user turn resets it.  The
 > complexity heuristic (`classify_complexity` and its config constants) is
 > gone: without `--plan` or `/plan`, a turn starts in `EXECUTING` and the
 > model decides whether to plan.  No frontend changes: the call is an
@@ -105,17 +115,16 @@ list).
 ```
 process_turn (one AgentLoop.run, PLAN — forced or model-entered)
   ├─ [optional] model calls enter_plan_mode first
-  │    EXECUTING → PLAN, prompt rebuilt, MANUAL pinned,
-  │    propose_plan registered, execution tools dropped
+  │    EXECUTING → PLAN, MANUAL pinned (tools and prompt unchanged;
+  │    availability flips to PLAN for the next request)
   ├─ explore with read/search tools
   ├─ LLM calls propose_plan({title, plan_markdown})
   ├─ loop pauses (Permission.INTERACT)
   │    AgentPaused carries the plan markdown as prompt content
   │    the user answers via answer_tool_call (approve / deny / feedback)
   ├─ approve → tool runs, returns a short ack
-  │    ToolCallEnd(propose_plan) → PLAN → EXECUTING,
-  │    ContextManager.set_mode("execute"),
-  │    deregister propose_plan, register todo_write
+  │    ToolCallEnd(propose_plan) → PLAN → EXECUTING
+  │    (tools and prompt unchanged; availability flips to EXECUTE)
   ├─ execute in the SAME loop; the model calls todo_write
   │    SessionManager emits TodoUpdate after each ToolCallEnd
   └─ AgentFinished / AgentCancelled / stopped
@@ -170,8 +179,9 @@ rejects a stale or duplicate answer ([loop.py:488-525](toddler/agent/loop.py#L48
 A separate plan id would only duplicate that check.
 
 **3. The proposal tool is `INTERACT` and drawn.** `ProposePlanTool`
-declares `in_default_registry = False` (registered for plan turns only)
-and `visible = True`: the call *is* the record, so both frontends draw it
+declares `available_modes = {PLAN}` (registered in every mode, refused
+outside PLAN) and `visible = True`: the call *is* the record, so both
+frontends draw it
 — the web as a title-only tool card whose title opens the document in the
 editor (the start frame auto-opens it), the CLI as a row plus the document
 printed before the gate.  The document is too long for a console card or
@@ -183,9 +193,8 @@ a document to read elsewhere rather than a command to check.
 ids, statuses `pending` / `in_progress` / `completed`; at most one
 `in_progress` and at most 20 items; an empty list clears. It is bookkeeping
 (`Permission.READ`), hidden (`visible = False`), and its `TodoState` is
-shared per session. It is registered only while the turn is in `EXECUTING`
-— before a plain turn, or swapped in at plan approval — never during
-`PLAN`.
+shared per session. It is registered in every mode and available in
+`EXECUTE` only, so a `PLAN` turn's call is refused rather than unknown.
 
 **5. Approval is the ordinary gate; permission-changing rows are
 deferred.**  A `SINGLE` pause's answer carries only the row index and a
@@ -198,14 +207,13 @@ stays there.
 
 **6. A successful `ToolCallEnd` arms execution.** `SessionManager` sees
 the proposal call end with `result.success` — the only outcome that means
-the gate granted it — and then transitions `PLAN → EXECUTING`, switches
-the prompt with `ContextManager.set_mode("execute")`, registers
-`todo_write`, and deregisters `propose_plan`.  The loop rebuilds tool
-schemas and the prompt per request, so the next request sees the swap.
+the gate granted it — and then transitions `PLAN → EXECUTING`.  Under
+Revision 3 nothing is registered, deregistered, or rebuilt: the next
+request's availability check allows `todo_write` and refuses
+`propose_plan` on its own, and the static prompt documents both modes.
 There is no plan-execution mode: the only plan-specific guidance (follow
 the approved plan in order; stop and explain rather than deviate) rides in
-the tool result, and the ordinary EXECUTE prompt is the only execution
-prompt.
+the tool result.
 
 **7. The todo list is session-scoped and in-memory.** It survives turns
 within a conversation, is cleared when the model writes `[]` and on
@@ -225,24 +233,23 @@ runtime, and importing `toddler.agent.*` from the tools package risks a
 cycle. `Plan` and `TodoItem` live with their tools; `agent.planner` is
 deleted.
 
-**10. The system prompt is rebuilt on a mode change.** The prompt is built
-only for an empty buffer today
-([manager.py:245-255](toddler/context/manager.py#L245-L255)), so the
-execution phase currently runs under "PLAN (Research) — DO NOT make any
-changes". `ContextManager.set_mode("execute")` after approval fixes that for
-this workflow, and the same mechanism rebuilds the prompt on the next turn
-after a plan turn.
+**10. The system prompt is static (Revision 3).** The original design
+rebuilt the prompt on a mode change. It no longer does: one prompt
+documents both modes for the whole conversation, and the live mode arrives
+as a request-only tail reminder — a rebuild would invalidate the provider's
+prefix cache on every plan entry and approval. See
+`docs/plans/static-prefix-caching.md`.
 
-**11. Tool schemas are rebuilt each iteration.** Today they are snapshotted
-once at [loop.py:313](toddler/agent/loop.py#L313). Per-iteration refresh is
-what lets `propose_plan` be deregistered and `todo_write` registered on
-approval.
+**11. Tool schemas are rebuilt each iteration.** The registry never
+changes, so the serialized list is byte-identical on every request — that
+stability is what keeps the prefix cache warm. Availability (not
+registration) decides whether a tool call may run in the current mode.
 
 **12. Four modes: `IDLE`, `EXECUTING`, `PLAN`, `FINISHED`.** `PLAN` is
 today's `PLAN_EXPLORING` — research, proposal and the approval pause all
 live there. `PLAN_EXECUTING` is deleted: after approval the turn is ordinary
 execution, so the mode pill returns to the gating label and `todo_write`
-exists only in `EXECUTING`.
+is available only in `EXECUTE`.
 
 ## Implementation
 
@@ -535,8 +542,8 @@ Cross-layer because removing an event must remove every consumer.
 | Todo tool | parse bounds/statuses/one-in-progress/empty-clear, state replace + snapshot |
 | Session (todos) | `TodoUpdate` after each change; works in plain and plan turns; cleared on new conversation |
 | Session (plan) | ordinary `AgentPaused`, answer by tool id (approve/deny/feedback/stale), one run per turn, `PLAN → EXECUTING` on the successful call |
-| Execution | `EXECUTE` prompt after approval, `propose_plan` deregistered, `todo_write` swapped in, progress emitted |
-| Modes | four-mode transitions; gating frozen only in `PLAN`; `todo_write` absent in `PLAN` |
+| Execution | same tools and prompt after approval; availability allows `todo_write` and refuses `propose_plan`; progress emitted |
+| Modes | four-mode transitions; gating frozen only in `PLAN`; `todo_write` registered but refused in `PLAN` |
 | UI protocol | `agent_paused` with markdown content / `todo_update`; `hello.paused` and `hello.todos`; no plan-specific frame |
 | Web | reconnect during the plan pause via `hello.paused`; title-only plan card; the editor opens and reopens its document; todo checklist renders |
 | CLI | progress panel shows todos; plan prints before the gate; the call is a tool row |
@@ -588,8 +595,9 @@ in the editor when proposed, and the title-only card reopens it.
   the transcript instead of living only in a plan event.
 - Proposal tokens now count toward context and session usage; they were
   dropped in `_generate_plan`.
-- A mid-turn system-prompt rebuild invalidates the provider's prompt cache
-  once per plan approval.
+- ~~A mid-turn system-prompt rebuild invalidates the provider's prompt
+  cache once per plan approval.~~ The static-prefix refactor removed the
+  rebuild; the prompt and tool list survive the mode change.
 - The plan loses its machine-readable `files_affected` / `risks` fields;
   they live in the markdown only.
 - Progress is model-authored and mutable — it is not an audit of the

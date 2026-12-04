@@ -98,6 +98,14 @@ handling).  Not yet implemented.
 
 ## Bug 2 — Plan-mode system prompt never reaches the model
 
+> **Resolved (static-prefix refactor).** The prompt is now built once with
+> both modes documented, so the mode instructions always reach the model;
+> the live mode rides a request-only `<system-reminder>` on the last
+> message.  `ContextManager.set_mode`, `build_compact`,
+> `_COMPACT_MODE_INSTRUCTIONS`, and `get_system_prompt_extension` are
+> gone.  The analysis below describes the old design and is kept as the
+> bug's record.
+
 ### Summary
 
 The system prompt is built exactly once per conversation — on the first turn,

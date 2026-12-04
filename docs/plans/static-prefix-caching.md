@@ -425,7 +425,8 @@ picker). That path gets its own guard:
   `(self._sm.plan_pending or self._sm.is_plan)` and
   `has_unfinished_todos(self._todo_state.items)`. It is state-derived, not a
   one-shot event, so it survives reconnects and is visible while `/plan` is
-  pending but the turn has not started.
+  pending but the turn has not started. `plan_todo_warning_for(force_plan=...)`
+  is the same predicate with the one-shot `--plan` flag folded in.
 - **Warning surfaces**:
   - CLI: print a warning line above the prompt in the REPL loop
     (`cli/app.py` / `cli/input_handler.py`); a one-shot prints a notice
@@ -483,7 +484,9 @@ Update:
   before the first entry; the first request of a plan turn carries the
   reminder on the user-message copy; an execute turn with todos does too;
   plan reminder on the request after a tool result; todo reminder after
-  `todo_write`; `"<system-reminder>"` absent from `ctx.messages` and storage;
+  `todo_write`; the closing reminder tag absent from `ctx.messages` and
+  storage (the static prompt names the opening tag in prose, so the close
+  tag is the leak sentinel);
   `plan_todo_warning` true for pending/is_plan + unfinished and false for
   all-completed/empty; a PLAN turn with unfinished todos clears them, yields
   exactly one `TodoUpdate(items=())`, and the first request's plan reminder
@@ -595,17 +598,19 @@ cd /Users/jiaxiao/PycharmProjects/playground/agents/coding
 
 .venv/bin/python -m pytest -q
 
-printf 'plan\n/quit\n'      | TEST=cli .venv/bin/tod
-printf 'plan mode\n/quit\n' | TEST=cli .venv/bin/tod
+# A plan flow pauses for approval, which needs a real terminal (the CLI's
+# gate reads raw keys); run it interactively, or rely on the WS tests.
 printf 'read\n/quit\n'      | TEST=cli .venv/bin/tod
 ```
 
-Expected: the plan workflow still completes (the dummy's `plan` / `plan mode`
-beats still fire); tool rows/cards render; no `<system-reminder>` text appears
-in CLI output, replay, or SQLite; `todo_write` stays hidden; and after the
-first request of a conversation, a live DeepSeek run shows stable
-`prompt_cache_hit_tokens` across iterations — after the optional usage
-parsing below, or by inspecting the raw API response/log.
+Expected: the plan workflow still completes interactively (the dummy's
+`plan` / `plan mode` beats still fire; a bare `plan` input in an EXECUTE
+turn now gets the mode refusal instead of "Unknown tool"); tool rows/cards
+render; no `<system-reminder>` text appears in CLI output, replay, or
+SQLite; `todo_write` stays hidden; and after the first request of a
+conversation, a live DeepSeek run shows stable `prompt_cache_hit_tokens`
+across iterations — after the optional usage parsing below, or by
+inspecting the raw API response/log.
 
 Also check the warning path: with unfinished todos, `/plan` shows the warning
 above the CLI prompt / web input dock; sending a message clears the todo
