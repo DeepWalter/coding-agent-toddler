@@ -15,6 +15,7 @@ from toddler.session.database import SQLiteDatabase
 from toddler.session.manager import SessionManager
 from toddler.session.storage import StorageManager
 from toddler.tools import HIDDEN_TOOL_NAMES
+from toddler.tools.base import MODE_EXECUTE
 from toddler.tools.policy import Permission
 from toddler.tools.todo import (
     MAX_TODOS,
@@ -24,6 +25,7 @@ from toddler.tools.todo import (
     TodoStatus,
     TodoValidationError,
     TodoWriteTool,
+    has_unfinished_todos,
     parse_todos,
 )
 
@@ -110,6 +112,41 @@ def test_todo_state_reset_clears_the_snapshot():
 
 
 # ---------------------------------------------------------------------------
+# has_unfinished_todos — the shared predicate
+# ---------------------------------------------------------------------------
+
+
+def test_has_unfinished_todos_is_false_for_an_empty_list():
+    assert has_unfinished_todos(()) is False
+
+
+def test_has_unfinished_todos_is_true_for_a_pending_item():
+    items = (TodoItem("later", TodoStatus.PENDING),)
+    assert has_unfinished_todos(items) is True
+
+
+def test_has_unfinished_todos_is_true_for_an_in_progress_item():
+    items = (TodoItem("now", TodoStatus.IN_PROGRESS),)
+    assert has_unfinished_todos(items) is True
+
+
+def test_has_unfinished_todos_is_false_when_every_item_is_completed():
+    items = (
+        TodoItem("one", TodoStatus.COMPLETED),
+        TodoItem("two", TodoStatus.COMPLETED),
+    )
+    assert has_unfinished_todos(items) is False
+
+
+def test_has_unfinished_todos_ignores_completed_items_before_an_open_one():
+    items = (
+        TodoItem("one", TodoStatus.COMPLETED),
+        TodoItem("two", TodoStatus.PENDING),
+    )
+    assert has_unfinished_todos(items) is True
+
+
+# ---------------------------------------------------------------------------
 # Tool
 # ---------------------------------------------------------------------------
 
@@ -118,7 +155,8 @@ def test_tool_is_bookkeeping_only():
     tool = TodoWriteTool()
     assert tool.permission is Permission.READ
     assert tool.visible is False
-    assert tool.in_default_registry is False
+    assert tool.available_modes == frozenset({MODE_EXECUTE})
+    assert "Available in EXECUTE mode only" in tool.description
     assert "todo_write" in HIDDEN_TOOL_NAMES
 
 

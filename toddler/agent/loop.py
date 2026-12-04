@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import aclosing
 from dataclasses import dataclass, field
 from enum import Enum
@@ -33,6 +33,7 @@ from toddler.agent.events import (
     ToolCallStart,
 )
 from toddler.agent.handler import create_handler
+from toddler.agent.reminders import append_reminder
 from toddler.agent.stop_conditions import StopConditionChecker
 from toddler.config.models import TurnConfig
 from toddler.llm import Message, MessageBlock, TokenUsage
@@ -234,6 +235,15 @@ class AgentLoop:
     context:
         :class:`ContextManager` that owns the message buffer, system prompt
         building, token tracking, compaction, and persistence coordination.
+    unavailable_reason:
+        Answers why a tool call may not run in the current mode, or
+        ``None`` when it may.  Checked before the permission gate, so an
+        unavailable ``propose_plan`` never opens an approval card.  The
+        default allows everything (tests and direct constructions).
+    request_reminder:
+        Builds the request-only ``<system-reminder>`` carrying the live
+        mode and todo list.  Called once per LLM request, after the
+        context has (possibly) compacted and before the request is sent.
     """
 
     def __init__(
@@ -245,11 +255,21 @@ class AgentLoop:
         *,
         context: ContextManager,
         permission_manager: PermissionManager,
+        unavailable_reason: Callable[[str], str | None] | None = None,
+        request_reminder: Callable[[], str | None] | None = None,
     ) -> None:
         self._llm = llm_provider
         self._registry = tool_registry
         self._executor = tool_executor
         self._settings = settings
+
+        # Dynamic availability — the mode/todo rules the static prompt
+        # cannot carry without going stale.  ``None`` allows everything.
+        self._unavailable_reason = unavailable_reason
+
+        # Live mode/todo state for the next request, appended to its last
+        # message only.
+        self._request_reminder = request_reminder
 
         # Single context object — handles prompt building, window tracking,
         # compaction, and persistence.
@@ -304,8 +324,9 @@ class AgentLoop:
             it must ask again.  Once received, later requests omit it.
         """
         # --- build/append to the message list via the context ---
-        # The context already carries the phase's prompt mode: the
-        # session sets it before the run and on mid-run transitions.
+        # The system prompt is static; the live mode and todo state reach
+        # the model as a request-only tail reminder (below), not through
+        # a prompt rebuild.
         await self._ctx.prepare_turn(user_input)
 
         max_iter = (
@@ -334,21 +355,29 @@ class AgentLoop:
                 return
 
             # -- call LLM (context auto-compacts before returning messages) ---
-            # Rebuilt every iteration, not once per run: a tool registered
-            # mid-run — plan mode's propose_plan → todo_write swap — must
-            # reach the next request.
+            # The registry never changes during a conversation, so these
+            # schemas serialize to the same bytes on every request — the
+            # stability is what keeps the provider's prefix cache warm.
             tools = self._registry.to_api_schemas()
             messages = await self._ctx.get_messages()
+
+            # The live mode and todo list ride the last message of this
+            # request only.  A new list is built, so the context buffer
+            # (and everything persisted from it) never holds a reminder.
+            reminder = (
+                self._request_reminder() if self._request_reminder else None
+            )
+            request_messages = append_reminder(messages, reminder)
             logger.debug(
                 f"Iteration {stop_checker.iteration} — "
-                f"calling LLM with {len(messages)} messages "
+                f"calling LLM with {len(request_messages)} messages "
                 f"(stream={stream})"
             )
 
             llm_result: dict[str, Message | None | str | TokenUsage] = {}
             try:
                 async for event in self._call_llm(
-                    messages, tools, config=config, stream=stream,
+                    request_messages, tools, config=config, stream=stream,
                     handler=handler, llm_result=llm_result,
                     request_title=title_pending,
                 ):
@@ -576,10 +605,12 @@ class AgentLoop:
         Yields :class:`ToolCallStart` (input already complete — the call
         left the provider phase whole), :class:`AgentPaused` (an
         approve/deny card or an ask-user prompt), and :class:`ToolCallEnd`
-        for each call.  Appends a :class:`MessageBlock` to
-        *tool_result_blocks* for each completed call — the caller then
-        feeds them back to the LLM — and records each call's effect on
-        *batch* for the caller's stop decision.
+        for each call.  A call the availability policy refuses is answered
+        with a failed result before the permission gate, so it never
+        pauses.  Appends a :class:`MessageBlock` to *tool_result_blocks*
+        for each completed call — the caller then feeds them back to the
+        LLM — and records each call's effect on *batch* for the caller's
+        stop decision.
 
         A cancelled pause ends the run of calls: the remaining calls are
         not asked about or executed, but each still gets a
@@ -597,65 +628,89 @@ class AgentLoop:
                 input=call.parameters,
             )
 
-            # --- permission gating ---
-            # The verdict is reached once here and handed to the executor
-            # below, so the pause and the execution can never disagree
-            # about what was asked — and the tier rides with it, so the
-            # executor never classifies the call a second time.
-            verdict = self._decision_for(call)
-            tool = self._registry.get(call.tool_name)
-
-            # --- pause / execute ---
-            # Every call reaches the same gate.  A normal ASK yields an
-            # approve/deny card; an ask-user call carries its questions on
-            # the same prompt and waits for an answer array.  The channel
-            # opens before the event is yielded so an answer that arrives
-            # immediately has somewhere to land.  A denial never pauses:
-            # there is nothing to ask.
+            # --- availability ---
+            # Checked before the permission gate: an unavailable call is
+            # refused outright, so it can never grow an approval card the
+            # user would be asked to decide.  The refusal is an ordinary
+            # failed result — the model reads it and changes course.
+            reason = (
+                self._unavailable_reason(call.tool_name)
+                if self._unavailable_reason is not None
+                else None
+            )
             result: ToolResult
             effect: _CallEffect
-            if verdict.decision is Decision.ASK:
-                try:
-                    # ASK implies the registry has the tool — an unknown
-                    # name is allowed straight through to the executor's
-                    # error — so the tool builds the card the user answers
-                    # from.
-                    prompt = tool.build_call_prompt(**call.parameters)
-                except Exception as exc:
-                    # Arguments the tool cannot present (an ask_user call
-                    # with the wrong shape) never reach the user: the
-                    # model gets the error and can retry.
-                    result = ToolResult(
-                        tool_id=call.tool_id,
-                        tool_name=call.tool_name,
-                        success=False,
-                        output="",
-                        error=(
-                            f"Invalid {call.tool_name} call: {exc} "
-                            "Fix the arguments and call it again."
-                        ),
-                    )
-                    effect = _CallEffect.CONTINUE
-                else:
-                    pending = _PendingApproval(call.tool_id, prompt.choices)
-                    self._pending = pending
-                    try:
-                        yield AgentPaused(
-                            prompt=prompt,
-                            tool_id=call.tool_id,
-                        )
-                        result, effect = await self._execute_with_gating(
-                            call, verdict,
-                        )
-                    finally:
-                        # A generator closed at the yield never reaches
-                        # _execute_with_gating; release the channel here.
-                        if self._pending is pending:
-                            self._pending = None
-            else:
-                result, effect = await self._execute_with_gating(
-                    call, verdict,
+            if reason is not None:
+                result = ToolResult(
+                    tool_id=call.tool_id,
+                    tool_name=call.tool_name,
+                    success=False,
+                    output="",
+                    error=reason,
                 )
+                effect = _CallEffect.CONTINUE
+            else:
+                # --- permission gating ---
+                # The verdict is reached once here and handed to the
+                # executor below, so the pause and the execution can never
+                # disagree about what was asked — and the tier rides with
+                # it, so the executor never classifies the call a second
+                # time.
+                verdict = self._decision_for(call)
+                tool = self._registry.get(call.tool_name)
+
+                # --- pause / execute ---
+                # Every call reaches the same gate.  A normal ASK yields
+                # an approve/deny card; an ask-user call carries its
+                # questions on the same prompt and waits for an answer
+                # array.  The channel opens before the event is yielded so
+                # an answer that arrives immediately has somewhere to
+                # land.  A denial never pauses: there is nothing to ask.
+                if verdict.decision is Decision.ASK:
+                    try:
+                        # ASK implies the registry has the tool — an
+                        # unknown name is allowed straight through to the
+                        # executor's error — so the tool builds the card
+                        # the user answers from.
+                        prompt = tool.build_call_prompt(**call.parameters)
+                    except Exception as exc:
+                        # Arguments the tool cannot present (an ask_user
+                        # call with the wrong shape) never reach the user:
+                        # the model gets the error and can retry.
+                        result = ToolResult(
+                            tool_id=call.tool_id,
+                            tool_name=call.tool_name,
+                            success=False,
+                            output="",
+                            error=(
+                                f"Invalid {call.tool_name} call: {exc} "
+                                "Fix the arguments and call it again."
+                            ),
+                        )
+                        effect = _CallEffect.CONTINUE
+                    else:
+                        pending = _PendingApproval(
+                            call.tool_id, prompt.choices,
+                        )
+                        self._pending = pending
+                        try:
+                            yield AgentPaused(
+                                prompt=prompt,
+                                tool_id=call.tool_id,
+                            )
+                            result, effect = await self._execute_with_gating(
+                                call, verdict,
+                            )
+                        finally:
+                            # A generator closed at the yield never reaches
+                            # _execute_with_gating; release the channel
+                            # here.
+                            if self._pending is pending:
+                                self._pending = None
+                else:
+                    result, effect = await self._execute_with_gating(
+                        call, verdict,
+                    )
 
             yield ToolCallEnd(
                 tool_id=call.tool_id,

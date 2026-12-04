@@ -345,31 +345,20 @@ class AgentStateMachine:
         return True
 
     # ------------------------------------------------------------------
-    # Mode → system prompt mapping
+    # Mode → availability hint
     # ------------------------------------------------------------------
 
     def get_mode_hint(self) -> str:
-        """Return the mode string expected by
-        :class:`~toddler.context.builder.SystemPromptBuilder`.
+        """Return the current mode as the availability policy names it.
 
-        Maps internal :class:`AgentMode` values to the strings that
-        :meth:`SystemPromptBuilder.build` understands: ``"execute"`` or
-        ``"plan"``.
+        Maps internal :class:`AgentMode` values to the strings tools
+        declare in ``available_modes``: ``"execute"`` or ``"plan"``.  The
+        system prompt itself is static and knows no modes; the
+        :class:`~toddler.agent.tool_availability.ToolAvailabilityPolicy`
+        is the consumer.
         """
         _map: dict[AgentMode, str] = {
             AgentMode.EXECUTING: "execute",
             AgentMode.PLAN: "plan",
         }
         return _map.get(self._mode, "execute")
-
-    def get_system_prompt_extension(self) -> str:
-        """Return mode-specific instructions for the current mode.
-
-        These are appended to the system prompt.  For convenience, this
-        delegates to :class:`SystemPromptBuilder` via :meth:`get_mode_hint`
-        so callers don't need both objects.
-        """
-        from toddler.context.builder import SystemPromptBuilder
-
-        hint = self.get_mode_hint()
-        return SystemPromptBuilder.mode_instructions(hint)

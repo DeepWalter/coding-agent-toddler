@@ -90,9 +90,12 @@ class TestCompact:
         assert result.token_count_after < result.token_count_before
         assert _SUMMARY in result.summary
 
-        # Buffer: rebuilt compact system + summary marker + last 12 intact.
+        # Buffer: full static prompt + summary marker + last 12 intact.
+        # The load left the prompt stale, so compaction builds the same
+        # prompt every request uses — never a shorter "compact" variant.
         assert len(ctx.messages) == 1 + 1 + _KEEP_RECENT
         assert ctx.messages[0].role == "system"
+        assert "## Operating Modes" in ctx.messages[0].content
         assert ctx.messages[1].role == "user"
         assert ctx.messages[1].content.startswith("[Compacted history")
         tail = [m.content for m in ctx.messages[2:]]
@@ -102,6 +105,24 @@ class TestCompact:
         assert ctx.last_compaction is result
         assert ctx.has_compacted is True
         assert ctx.new_message_count == 0
+
+    @pytest.mark.asyncio
+    async def test_an_established_prompt_survives_compaction(self, ctx):
+        """Once a conversation has built its prompt, compaction only
+        folds the message body — the prefix stays byte-identical."""
+        ctx.load([])
+        await ctx.prepare_turn("first")
+        system = ctx.messages[0]
+        for index in range(16):
+            ctx.append(Message.user(f"Question {index}"))
+            ctx.append(Message.assistant(
+                [MessageBlock.content_block(f"Reply {index}")]
+            ))
+
+        result = await ctx.compact()
+
+        assert result is not None
+        assert ctx.messages[0] is system
 
     @pytest.mark.asyncio
     async def test_auto_path_gated_but_compact_is_ungated(self, ctx):

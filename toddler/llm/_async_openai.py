@@ -103,6 +103,26 @@ _ASK_USER_QUESTIONS = [
 ]
 
 # ---------------------------------------------------------------------------
+# Request reminder stripping
+# ---------------------------------------------------------------------------
+
+#: Separator the loop's request-only reminder is appended with
+#: (see :func:`toddler.agent.reminders.append_reminder`).
+_REMINDER_SEPARATOR = "\n\n<system-reminder>"
+
+
+def _strip_reminder(content: str) -> str:
+    """Return *content* without an appended system reminder.
+
+    The real provider sends the whole string; the dummy dispatches on the
+    user's own text, so the reminder appended to the last message must be
+    removed before its exact-equality chain — otherwise ``"plan"`` no
+    longer matches its canned flow.
+    """
+    return content.split(_REMINDER_SEPARATOR, 1)[0]
+
+
+# ---------------------------------------------------------------------------
 # Guard: which AsyncOpenAI to export
 # ---------------------------------------------------------------------------
 
@@ -247,7 +267,12 @@ if _TEST == "cli":
 
             if role == "tool":
                 return self._chunks_for_tool_result(last_msg)
-            elif content == "reason":
+            elif role == "user":
+                # A request-only reminder may ride the user message; the
+                # dispatch below is keyed on the user's own text.
+                content = _strip_reminder(content)
+
+            if content == "reason":
                 return self._chunks_for_reasoning()
             elif content == "plan mode":
                 return self._chunks_for_enter_plan_mode()

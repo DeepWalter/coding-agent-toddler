@@ -9,6 +9,7 @@ safe.
 
 from __future__ import annotations
 
+import json
 import time
 
 from fastapi.testclient import TestClient
@@ -201,6 +202,34 @@ class TestTurnStream:
                 ]
                 assert msgs[0] == {"role": "user", "content": "hi"}
                 assert msgs[1]["content"] == "Hello there."
+
+    def test_replay_never_carries_a_request_reminder(self, tmp_path):
+        """The live todo reminder rides the request, not the transcript:
+        a reconnecting tab must not receive it from storage."""
+        llm = make_mock_llm(
+            tool_use_response(
+                "todo_write",
+                {"todos": [{"content": "Keep me", "status": "pending"}]},
+                tool_id="todo-1",
+            ),
+            text_response("Working."),
+        )
+        app = _app(tmp_path, llm)
+        with TestClient(app) as client:
+            with client.websocket_connect("/ws") as ws:
+                ws.receive_json()  # hello
+                ws.send_json({"cmd": "turn", "input": "track it"})
+                while True:
+                    frame = ws.receive_json()
+                    if frame["type"] == "state" and frame["busy"] is False:
+                        break
+
+            with client.websocket_connect("/ws") as ws:
+                hello = ws.receive_json()
+                assert "<system-reminder>" not in json.dumps(hello)
+                assert hello["todos"] == [
+                    {"content": "Keep me", "status": "pending"},
+                ]
 
     def test_hello_replays_tool_card_after_turn(self, tmp_path):
         out = tmp_path / "out.txt"

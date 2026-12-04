@@ -160,36 +160,6 @@ class PersistentMemory:
 
         return "\n".join(lines)
 
-    def compact_prompt_section(self) -> str:
-        """Like :meth:`prompt_section` but more compact — one line per key.
-
-        Useful for keeping the system prompt small in long conversations.
-        """
-        data = self.load()
-        if not data:
-            return ""
-
-        lines: list[str] = [
-            "## User Preferences (persistent)",
-        ]
-        for key in sorted(data.keys()):
-            value = data[key]
-            if isinstance(value, str) and len(value) < 120:
-                lines.append(f"- **{key}**: {value}")
-            elif isinstance(value, str):
-                lines.append(f"- **{key}**: {value[:117]}...")
-            elif isinstance(value, dict):
-                items = list(value.items())
-                preview = ", ".join(
-                    f"{k}={str(v)[:40]}" for k, v in items[:3]
-                )
-                suffix = ", ..." if len(items) > 3 else ""
-                lines.append(f"- **{key}**: {{{preview}{suffix}}}")
-            else:
-                lines.append(f"- **{key}**: (set)")
-
-        return "\n".join(lines)
-
     # ------------------------------------------------------------------
     # Internal I/O
     # ------------------------------------------------------------------

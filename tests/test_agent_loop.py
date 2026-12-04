@@ -27,6 +27,7 @@ from toddler.agent.events import (
 )
 from toddler.agent.handler import NonStreamHandler, StreamHandler
 from toddler.agent.loop import AgentLoop, _CallEffect, _Verdict
+from toddler.agent.reminders import append_reminder
 from toddler.config.settings import Settings
 from toddler.context.manager import ContextManager
 from toddler.llm import (
@@ -2453,6 +2454,186 @@ class TestDynamicToolSchemas:
         second = {t["function"]["name"] for t in llm.tools_history[1]}
         assert "late_tool" not in first
         assert "late_tool" in second
+
+
+class TestReminders:
+    """Request-only reminders — appended to a copy of the last message."""
+
+    @staticmethod
+    def _tool_messages() -> list[Message]:
+        return [
+            Message.system("system"),
+            Message.user("do it"),
+            Message.assistant([
+                MessageBlock.tool_use_block("c1", "echo", {}),
+                MessageBlock.tool_use_block("c2", "echo", {}),
+            ]),
+            Message.tool([
+                MessageBlock.tool_result_block("c1", "first"),
+                MessageBlock.tool_result_block("c2", "second"),
+            ]),
+        ]
+
+    def test_tool_result_tail_appends_to_the_last_block(self):
+        messages = self._tool_messages()
+        request = append_reminder(messages, "<system-reminder>x")
+        assert request is not messages
+        assert request[:-1] == messages[:-1]
+        assert request[-1] is not messages[-1]
+        blocks = request[-1].blocks
+        assert blocks[0].tool_result_content == "first"
+        assert blocks[1].tool_result_content == (
+            "second\n\n<system-reminder>x"
+        )
+        # The source is untouched.
+        assert messages[-1].blocks[1].tool_result_content == "second"
+
+    def test_user_tail_adds_a_content_block(self):
+        messages = [Message.system("system"), Message.user("plan")]
+        request = append_reminder(messages, "<system-reminder>x")
+        assert request[-1].content == "plan\n\n<system-reminder>x"
+        assert messages[-1].content == "plan"
+
+    def test_a_none_reminder_returns_a_copy(self):
+        messages = self._tool_messages()
+        request = append_reminder(messages, None)
+        assert request is not messages
+        assert request == messages
+
+    def test_an_empty_list_is_unchanged(self):
+        assert append_reminder([], "<system-reminder>x") == []
+
+    def test_a_tool_message_without_results_is_unchanged(self):
+        messages = [Message.tool([])]
+        request = append_reminder(messages, "<system-reminder>x")
+        assert request == messages
+
+    def test_an_assistant_tail_is_unchanged(self):
+        messages = [Message.assistant([MessageBlock.content_block("hi")])]
+        request = append_reminder(messages, "<system-reminder>x")
+        assert request == messages
+
+    async def test_the_loop_sends_the_reminder_but_stores_none(
+        self, registry, executor, settings, conv_ctx,
+    ):
+        llm = MockLLMProvider()
+        loop = AgentLoop(
+            llm, registry, executor, settings,
+            context=conv_ctx,
+            permission_manager=PermissionManager(),
+            request_reminder=lambda: "<system-reminder>live",
+        )
+        await _collect_events(loop.run("hello", config=TEST_TURN_CONFIG))
+
+        sent = llm.messages_history[0][-1]
+        assert sent.content.endswith("<system-reminder>live")
+        for message in conv_ctx.messages:
+            assert "<system-reminder>live" not in message.content
+
+
+class _TrackingWriteTool(BaseTool):
+    """A WRITE tool that records whether it ran.
+
+    Under MANUAL gating a WRITE call would pause; the availability check
+    must refuse it before the gate ever opens a card.
+    """
+
+    name = "tracking"
+    description = "Records whether it ran."
+    parameters = {"type": "object", "properties": {}}
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.ran = False
+
+    @property
+    def permission(self) -> Permission:
+        return Permission.WRITE
+
+    async def execute(self, **kwargs) -> ToolResult:
+        self.ran = True
+        return ToolResult(tool_name=self.name, success=True, output="ran")
+
+
+class TestAvailabilityPreGate:
+    """An unavailable call is refused before the permission gate."""
+
+    async def test_refused_without_a_pause_or_execution(
+        self, settings, conv_ctx,
+    ):
+        tool = _TrackingWriteTool()
+        registry = ToolRegistry()
+        registry.register(tool)
+        executor = ToolExecutor(registry)
+        llm = MockLLMProvider(
+            responses=[
+                _make_llm_response(
+                    tool_blocks=[_make_tool_use_block("c1", "tracking")],
+                    stop_reason="tool_use",
+                ),
+                _make_llm_response(text="done", stop_reason="end_turn"),
+            ]
+        )
+        loop = AgentLoop(
+            llm, registry, executor, settings,
+            context=conv_ctx,
+            permission_manager=PermissionManager(),
+            unavailable_reason=lambda name: (
+                "tracking is not available in PLAN mode."
+                if name == "tracking" else None
+            ),
+        )
+
+        events = await _collect_events(
+            loop.run("do it", config=TEST_TURN_CONFIG),
+        )
+
+        assert not any(isinstance(e, AgentPaused) for e in events)
+        ends = [e for e in events if isinstance(e, ToolCallEnd)]
+        assert len(ends) == 1
+        assert ends[0].result is not None
+        assert ends[0].result.success is False
+        assert ends[0].result.error == "tracking is not available in PLAN mode."
+        assert tool.ran is False
+        # The refusal continues the turn — the model gets a second call.
+        assert len(llm.tools_history) == 2
+
+    async def test_an_available_call_still_reaches_the_gate(
+        self, settings, conv_ctx,
+    ):
+        tool = _TrackingWriteTool()
+        registry = ToolRegistry()
+        registry.register(tool)
+        executor = ToolExecutor(registry)
+        llm = MockLLMProvider(
+            responses=[
+                _make_llm_response(
+                    tool_blocks=[_make_tool_use_block("c1", "tracking")],
+                    stop_reason="tool_use",
+                ),
+                _make_llm_response(text="done", stop_reason="end_turn"),
+            ]
+        )
+        loop = AgentLoop(
+            llm, registry, executor, settings,
+            context=conv_ctx,
+            permission_manager=PermissionManager(),
+            unavailable_reason=lambda name: None,
+        )
+
+        gen = loop.run("do it", config=TEST_TURN_CONFIG)
+        paused = None
+        async for event in gen:
+            if isinstance(event, AgentPaused):
+                paused = event
+                break
+        assert paused is not None
+        assert loop.answer_tool_call(
+            paused.tool_id, [PromptAnswer(choice=0, content=None)],
+        ) is True
+        remaining = await _collect_events(gen)
+        assert remaining  # the run completed after the answer
+        assert tool.ran is True
 
 
 def test_persona_points_at_ask_user():

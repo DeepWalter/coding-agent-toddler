@@ -1,0 +1,345 @@
+"""Tool availability — declarations, the policy, executor enforcement, and
+the prefix-cache invariant.
+
+Every tool is registered in every mode.  The policy is what refuses a call
+the current mode does not allow, and the properties tested here are what
+keep the serialized tools block stable for the provider's prefix cache.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from tests.mocks import text_response, tool_use_response
+from toddler.agent.events import AgentPaused
+from toddler.agent.tool_availability import (
+    MAX_PLAN_ENTRIES_PER_TURN,
+    ToolAvailabilityPolicy,
+)
+from toddler.config.settings import Settings
+from toddler.context.builder import _EXECUTE_ONLY_TOOLS, _PLAN_ONLY_TOOLS
+from toddler.llm.base import BaseLLMProvider
+from toddler.session.database import SQLiteDatabase
+from toddler.session.manager import SessionManager
+from toddler.session.storage import StorageManager
+from toddler.tools import create_default_registry
+from toddler.tools.base import (
+    ALL_MODES,
+    MODE_EXECUTE,
+    MODE_PLAN,
+    BaseTool,
+    ToolCall,
+    ToolResult,
+)
+from toddler.tools.executor import ToolExecutor
+from toddler.tools.plan import ENTER_PLAN_MODE_NAME, PROPOSE_PLAN_NAME
+from toddler.tools.prompts import PromptAnswer
+from toddler.tools.todo import TODO_TOOL_NAME
+
+
+def _registry():
+    return create_default_registry()
+
+
+def _policy(
+    registry, *, mode: str = MODE_EXECUTE,
+    open_todos: bool = False, entries: int = 0,
+) -> ToolAvailabilityPolicy:
+    return ToolAvailabilityPolicy(
+        registry,
+        mode_hint=lambda: mode,
+        has_open_todos=lambda: open_todos,
+        plan_entries=lambda: entries,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Declarations
+# ---------------------------------------------------------------------------
+
+
+def test_exactly_the_three_session_tools_are_mode_restricted():
+    registry = _registry()
+    restricted = {
+        tool.name for tool in registry.list_all()
+        if tool.available_modes != ALL_MODES
+    }
+    assert restricted == {
+        ENTER_PLAN_MODE_NAME, PROPOSE_PLAN_NAME, TODO_TOOL_NAME,
+    }
+
+
+def test_every_other_tool_is_available_in_both_modes():
+    registry = _registry()
+    for tool in registry.list_all():
+        if tool.name in {
+            ENTER_PLAN_MODE_NAME, PROPOSE_PLAN_NAME, TODO_TOOL_NAME,
+        }:
+            continue
+        assert tool.available_modes == ALL_MODES, tool.name
+
+
+def test_the_static_prompt_lists_match_the_catalog():
+    """The prompt's tool table and the declarations cannot drift apart."""
+    registry = _registry()
+    execute_only = {
+        tool.name for tool in registry.list_all()
+        if tool.available_modes == frozenset({MODE_EXECUTE})
+    }
+    plan_only = {
+        tool.name for tool in registry.list_all()
+        if tool.available_modes == frozenset({MODE_PLAN})
+    }
+    assert execute_only == set(_EXECUTE_ONLY_TOOLS)
+    assert plan_only == set(_PLAN_ONLY_TOOLS)
+
+
+# ---------------------------------------------------------------------------
+# Policy matrix
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "name", [tool.name for tool in _registry().list_all()],
+)
+def test_execute_allows_every_tool_except_propose_plan(name):
+    reason = _policy(_registry(), mode=MODE_EXECUTE).unavailable_reason(name)
+    if name == PROPOSE_PLAN_NAME:
+        assert reason is not None
+        assert "not available in EXECUTE mode" in reason
+    else:
+        assert reason is None
+
+
+@pytest.mark.parametrize(
+    "name", [tool.name for tool in _registry().list_all()],
+)
+def test_plan_refuses_the_execute_only_tools(name):
+    reason = _policy(_registry(), mode=MODE_PLAN).unavailable_reason(name)
+    if name in {ENTER_PLAN_MODE_NAME, TODO_TOOL_NAME}:
+        assert reason is not None
+        assert "not available in PLAN mode" in reason
+    else:
+        assert reason is None
+
+
+def test_an_unknown_tool_is_left_to_the_executor():
+    assert _policy(_registry()).unavailable_reason("no_such_tool") is None
+
+
+def test_enter_plan_mode_is_refused_while_todos_are_open():
+    reason = _policy(
+        _registry(), open_todos=True, entries=0,
+    ).unavailable_reason(ENTER_PLAN_MODE_NAME)
+    assert reason is not None
+    assert "unfinished items" in reason
+    assert "todo_write([])" in reason
+
+
+def test_enter_plan_mode_allows_an_empty_or_completed_list():
+    # The "completed" case is the caller's predicate — open_todos is
+    # False for an all-completed list (see has_unfinished_todos).
+    reason = _policy(
+        _registry(), open_todos=False, entries=0,
+    ).unavailable_reason(ENTER_PLAN_MODE_NAME)
+    assert reason is None
+
+
+def test_enter_plan_mode_is_capped_to_one_entry_per_turn():
+    reason = _policy(
+        _registry(), entries=MAX_PLAN_ENTRIES_PER_TURN,
+    ).unavailable_reason(ENTER_PLAN_MODE_NAME)
+    assert reason is not None
+    assert "already used its plan cycle" in reason
+
+
+def test_the_cap_is_checked_before_the_open_todos_rule():
+    """A spent cycle must not send the model to clear todos needlessly."""
+    reason = _policy(
+        _registry(),
+        open_todos=True,
+        entries=MAX_PLAN_ENTRIES_PER_TURN,
+    ).unavailable_reason(ENTER_PLAN_MODE_NAME)
+    assert reason is not None
+    assert "already used its plan cycle" in reason
+    assert "unfinished items" not in reason
+
+
+def test_the_mode_rule_is_checked_before_the_dynamic_rules():
+    reason = _policy(
+        _registry(), mode=MODE_PLAN, open_todos=True, entries=1,
+    ).unavailable_reason(ENTER_PLAN_MODE_NAME)
+    assert reason is not None
+    assert "not available in PLAN mode" in reason
+
+
+def test_a_refused_entry_is_not_capped_because_it_never_ran():
+    """The policy reads the counter; only a successful entry increments it.
+    Here the counter stays at zero, so a retry with the todos cleared is
+    allowed."""
+    registry = _registry()
+    open_todos = [True]
+    policy = ToolAvailabilityPolicy(
+        registry,
+        mode_hint=lambda: MODE_EXECUTE,
+        has_open_todos=lambda: open_todos[0],
+        plan_entries=lambda: 0,
+    )
+    assert policy.unavailable_reason(ENTER_PLAN_MODE_NAME) is not None
+    open_todos[0] = False
+    assert policy.unavailable_reason(ENTER_PLAN_MODE_NAME) is None
+
+
+def test_only_enter_plan_mode_is_capped():
+    policy = _policy(
+        _registry(), entries=MAX_PLAN_ENTRIES_PER_TURN,
+    )
+    assert policy.unavailable_reason(PROPOSE_PLAN_NAME) is not None  # mode
+    assert policy.unavailable_reason("read_file") is None
+    # propose_plan stays available in PLAN after a denial.
+    plan_policy = _policy(
+        _registry(), mode=MODE_PLAN, entries=MAX_PLAN_ENTRIES_PER_TURN,
+    )
+    assert plan_policy.unavailable_reason(PROPOSE_PLAN_NAME) is None
+
+
+# ---------------------------------------------------------------------------
+# Executor enforcement (defense in depth)
+# ---------------------------------------------------------------------------
+
+
+class _RecordingTool(BaseTool):
+    name = "recording"
+    description = "Records whether it ran."
+    parameters = {"type": "object", "properties": {}}
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.ran = False
+
+    async def execute(self, **kwargs) -> ToolResult:
+        self.ran = True
+        return ToolResult(tool_name=self.name, success=True, output="ran")
+
+
+@pytest.mark.asyncio
+async def test_the_executor_refuses_without_running_or_checkpointing():
+    tool = _RecordingTool()
+    registry = create_default_registry()
+    registry.register(tool)
+    checkpoints: list[str] = []
+
+    executor = ToolExecutor(
+        registry,
+        checkpoint_cb=lambda t, params: checkpoints.append(t.name) or "ckpt",
+        unavailable_reason=lambda name: (
+            "not available in PLAN mode" if name == tool.name else None
+        ),
+    )
+    result = await executor.execute(
+        ToolCall(tool_id="c1", tool_name=tool.name, parameters={}),
+        mutating=True,
+    )
+
+    assert result.success is False
+    assert result.tool_id == "c1"
+    assert "not available" in (result.error or "")
+    assert tool.ran is False
+    assert checkpoints == []
+
+
+@pytest.mark.asyncio
+async def test_the_executor_runs_an_available_call():
+    tool = _RecordingTool()
+    registry = create_default_registry()
+    registry.register(tool)
+    executor = ToolExecutor(
+        registry, unavailable_reason=lambda name: None,
+    )
+
+    result = await executor.execute(
+        ToolCall(tool_id="c1", tool_name=tool.name, parameters={}),
+        mutating=False,
+    )
+
+    assert result.success is True
+    assert tool.ran is True
+
+
+# ---------------------------------------------------------------------------
+# The cache invariant, end to end
+# ---------------------------------------------------------------------------
+
+
+class _RecordingLLM(BaseLLMProvider):
+    """Scripted responses that record each request's tools and prompt."""
+
+    def __init__(self, sequence) -> None:
+        self._sequence = list(sequence)
+        self._index = 0
+        self.tools_history: list[list[dict]] = []
+        self.system_prompts: list[str] = []
+
+    async def generate(self, messages, tools, **kwargs):
+        self.tools_history.append(tools)
+        self.system_prompts.append(
+            messages[0].content
+            if messages and messages[0].role == "system"
+            else ""
+        )
+        if self._index < len(self._sequence):
+            response = self._sequence[self._index]
+            self._index += 1
+            return response
+        return text_response("done")
+
+    async def generate_compact(self, prompt, *, model):
+        return "compacted"
+
+
+@pytest.mark.asyncio
+async def test_enter_and_approval_keep_one_tool_list_and_one_prompt(
+    tmp_path,
+):
+    db = SQLiteDatabase(tmp_path / "availability.db")
+    db.open()
+    storage = StorageManager(db)
+    llm = _RecordingLLM([
+        tool_use_response("enter_plan_mode", {}, tool_id="enter-1"),
+        tool_use_response(
+            "propose_plan",
+            {"title": "T", "plan_markdown": "# Plan"},
+            tool_id="plan-1",
+        ),
+        text_response("Executing."),
+    ])
+    mgr = SessionManager(
+        settings=Settings(
+            session_dir=tmp_path, streaming_enabled=False,
+        ),
+        storage_manager=storage,
+        llm=llm,
+    )
+    await mgr.resolve()
+
+    gen = mgr.process_turn("do it")
+    paused = None
+    async for event in gen:
+        if isinstance(event, AgentPaused):
+            paused = event
+            break
+    assert paused is not None
+    assert mgr.agent.answer_tool_call(
+        paused.tool_id, [PromptAnswer(choice=0, content=None)],
+    ) is True
+    async for _ in gen:
+        pass
+
+    assert len(llm.tools_history) == 3
+    assert len(llm.tools_history[0]) == 15
+    # Byte-identical serialized tools on every request of the cycle.
+    assert all(
+        tools == llm.tools_history[0] for tools in llm.tools_history
+    )
+    # One static system prompt for the whole conversation.
+    assert len(set(llm.system_prompts)) == 1

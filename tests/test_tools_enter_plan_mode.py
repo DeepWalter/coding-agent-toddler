@@ -5,7 +5,11 @@ from __future__ import annotations
 import pytest
 
 from toddler.tools import HIDDEN_TOOL_NAMES
-from toddler.tools.base import CALL_DESCRIPTION_PARAM, CALL_DESCRIPTION_USAGE
+from toddler.tools.base import (
+    CALL_DESCRIPTION_PARAM,
+    CALL_DESCRIPTION_USAGE,
+    MODE_EXECUTE,
+)
 from toddler.tools.plan import ENTER_PLAN_MODE_NAME, EnterPlanModeTool
 from toddler.tools.policy import Permission
 
@@ -42,8 +46,9 @@ def test_the_tool_is_read_only_and_drawn():
     assert tool.require_description_parameter is False
     assert tool.permission is Permission.READ
     assert tool.visible is True
-    assert tool.in_default_registry is False
+    assert tool.available_modes == frozenset({MODE_EXECUTE})
     assert ENTER_PLAN_MODE_NAME not in HIDDEN_TOOL_NAMES
+    assert "Available in EXECUTE mode only" in tool.description
 
 
 @pytest.mark.asyncio

@@ -10,10 +10,11 @@ frontends render a checklist without a per-item protocol.
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 
-from toddler.tools.base import BaseTool, ToolResult
+from toddler.tools.base import MODE_EXECUTE, BaseTool, ToolResult
 from toddler.tools.policy import FileScopePolicy, Permission
 from toddler.tools.registry import TOOL_CATALOG
 
@@ -27,13 +28,13 @@ __all__ = [
     "TodoStatus",
     "TodoValidationError",
     "TodoWriteTool",
+    "has_unfinished_todos",
     "parse_todos",
 ]
 
 logger = logging.getLogger(__name__)
 
-#: The tool's name — the session registers it by this key during
-#: execution phases and removes it when they end.
+#: The tool's name.
 TODO_TOOL_NAME = "todo_write"
 
 #: Most items one list may hold.  A longer list is a plan, not a status
@@ -140,6 +141,16 @@ def parse_todos(raw: object) -> tuple[TodoItem, ...]:
     return tuple(items)
 
 
+def has_unfinished_todos(items: Sequence[TodoItem]) -> bool:
+    """Whether *items* holds at least one pending or in-progress entry.
+
+    The shared predicate behind the plan reminder, the plan-entry guard,
+    and the plan-switch warning: an all-completed list is finished work,
+    not work in progress, and an empty list is no work at all.
+    """
+    return any(item.status != TodoStatus.COMPLETED for item in items)
+
+
 @dataclass
 class TodoState:
     """The session's live todo list.
@@ -184,15 +195,16 @@ class TodoState:
 class TodoWriteTool(BaseTool):
     """Replace the todo list for the current task.
 
-    Bookkeeping only — ``READ`` tier, so it never pauses.  The session
-    registers it during execution phases and emits a ``TodoUpdate``
-    whenever the list changes.  It opts out of the default registry because
-    it mutates the session's shared :class:`TodoState`.
+    Bookkeeping only — ``READ`` tier, so it never pauses.  The tool is
+    registered in every mode (the registry never changes) but available
+    in EXECUTE only: a research turn has no progress to track.  The
+    session emits a ``TodoUpdate`` whenever the list changes.
     """
 
     name = TODO_TOOL_NAME
     description = (
         "Replace the todo list for the current task. " + TODO_WRITE_USAGE
+        + " Available in EXECUTE mode only."
     )
     parameters = {
         "type": "object",
@@ -230,9 +242,8 @@ class TodoWriteTool(BaseTool):
     #: The checklist is the display; a card for the call would repeat it.
     visible = False
 
-    #: Registered per execution phase by the session, never handed to
-    #: every session like a default tool.
-    in_default_registry = False
+    #: Progress tracking belongs to execution; plan turns are read-only.
+    available_modes = frozenset({MODE_EXECUTE})
 
     def __init__(
         self,

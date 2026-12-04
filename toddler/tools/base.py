@@ -22,6 +22,19 @@ from toddler.tools.prompts import (
 )
 
 # ---------------------------------------------------------------------------
+# Operating modes a tool can declare itself available in
+# ---------------------------------------------------------------------------
+
+#: The ordinary execution mode.
+MODE_EXECUTE = "execute"
+
+#: The research-only plan mode.
+MODE_PLAN = "plan"
+
+#: Every mode — what a tool available throughout declares.
+ALL_MODES = frozenset({MODE_EXECUTE, MODE_PLAN})
+
+# ---------------------------------------------------------------------------
 # Call description — a parameter tool schemas carry unless the tool opts out
 # ---------------------------------------------------------------------------
 
@@ -165,7 +178,7 @@ class BaseTool(ABC):
     - ``execute(**kwargs)`` → ToolResult
 
     They MAY override ``permission`` (default: READ),
-    ``in_default_registry`` (default: True), ``visible`` (default:
+    ``available_modes`` (default: every mode), ``visible`` (default:
     True) and ``require_description_parameter`` (default: True); a
     tool that touches files declares them in ``path_params`` (or
     overrides ``get_scope_paths``) so the gate can place the call.
@@ -182,13 +195,12 @@ class BaseTool(ABC):
     #: alone.
     require_description_parameter: bool = True
 
-    #: Whether :func:`~toddler.tools.create_default_registry` hands this
-    #: tool to every session.  Default tools declare nothing; a tool that
-    #: only makes sense once a session arms it — ``todo_write``, live for
-    #: execution phases alone — sets this ``False``.  It still registers itself
-    #: at definition time either way, so the catalog stays a complete
-    #: inventory of the toolbox.
-    in_default_registry: bool = True
+    #: The operating modes a call to this tool is allowed in.  Every tool
+    #: is registered in every mode — the registry is byte-stable so the
+    #: provider's prefix cache survives mode changes — and this
+    #: declaration, read by the availability policy, is what refuses a
+    #: call made in the wrong one.
+    available_modes: frozenset[str] = ALL_MODES
 
     #: Whether the console draws a card for calls to this tool.  A tool
     #: whose effect already reaches the browser as a frame of its own —

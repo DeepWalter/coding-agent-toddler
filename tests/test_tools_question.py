@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from toddler.tools.base import ALL_MODES
 from toddler.tools.policy import (
     Decision,
     FileScope,
@@ -72,7 +73,7 @@ class TestDeclaration:
         tool = QuestionTool()
         assert tool.name == "ask_user"
         assert tool.visible is True
-        assert tool.in_default_registry is True
+        assert tool.available_modes == ALL_MODES
         assert tool.permission is Permission.INTERACT
 
     def test_schema_carries_the_bounds_and_no_description_param(self):

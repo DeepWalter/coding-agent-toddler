@@ -11,7 +11,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from toddler.tools.base import BaseTool, ToolResult
+from toddler.tools.base import (
+    MODE_EXECUTE,
+    MODE_PLAN,
+    BaseTool,
+    ToolResult,
+)
 from toddler.tools.policy import Permission
 from toddler.tools.prompts import ContentFormat
 from toddler.tools.registry import TOOL_CATALOG
@@ -90,9 +95,10 @@ class EnterPlanModeTool(BaseTool):
 
     ``READ`` and drawn: the call runs immediately and reads as an ordinary
     tool row, since switching the turn is the model's own move — the
-    user's decision point stays the later ``propose_plan`` gate.  The
-    session arms it for the turn's initial ``EXECUTING`` phase only; a
-    successful call swaps the turn into ``PLAN``.
+    user's decision point stays the later ``propose_plan`` gate.  A
+    successful call swaps the turn into ``PLAN``; the availability policy
+    caps it at one entry per turn and refuses it while todos are
+    unfinished.
     """
 
     name = ENTER_PLAN_MODE_NAME
@@ -101,13 +107,14 @@ class EnterPlanModeTool(BaseTool):
         "a plan with propose_plan for the user's approval instead of making "
         "changes. Use when a task turns out to be larger than it first "
         "looked — multiple files, design decisions, or unclear requirements. "
-        "Call it on its own, before editing."
+        "Call it on its own, before editing. Available in EXECUTE mode only, "
+        "once per turn, before the first change, and only while the todo "
+        "list has no unfinished items."
     )
     parameters = {"type": "object", "properties": {}}
 
-    #: Armed by the session for the initial EXECUTING phase, never handed
-    #: to every session.
-    in_default_registry = False
+    #: Planning is entered from execution, not from within planning.
+    available_modes = frozenset({MODE_EXECUTE})
 
     #: The call takes no arguments — the model's rationale is the prose
     #: around it, not a schema field.
@@ -139,7 +146,7 @@ class ProposePlanTool(BaseTool):
     ``INTERACT``: the loop pauses on the call with an ordinary approval
     gate, and the plan markdown rides the prompt's content.  The call runs
     only when the user approves it; its result tells the model to execute
-    the plan and keep a todo list.  Registered for plan turns only.
+    the plan and keep a todo list.  Available in PLAN mode only.
     """
 
     name = PROPOSE_PLAN_NAME
@@ -149,7 +156,8 @@ class ProposePlanTool(BaseTool):
         "Write the plan for the user to read: context, the approach, "
         "ordered steps, the files involved, risks, and how to verify the "
         "work.  Be concrete and specific to this codebase.  Do not write "
-        "the plan as prose in your reply — call this tool instead."
+        "the plan as prose in your reply — call this tool instead. "
+        "Available in PLAN mode only."
     )
     parameters = {
         "type": "object",
@@ -174,9 +182,8 @@ class ProposePlanTool(BaseTool):
     #: param.
     require_description_parameter = False
 
-    #: Registered for plan turns by the session, never handed to every
-    #: session.
-    in_default_registry = False
+    #: The proposal belongs to the research phase.
+    available_modes = frozenset({MODE_PLAN})
 
     @property
     def permission(self) -> Permission:

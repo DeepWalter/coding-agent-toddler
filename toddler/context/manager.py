@@ -114,14 +114,13 @@ class ContextManager:
         # Most-recent compaction result (cleared on load).
         self._last_compaction: CompactionResult | None = None
 
-        # Current prompt mode — set by set_mode(), which the session
-        # calls before each turn and whenever a run switches modes; used
-        # by prepare_turn()/_auto_compact() so both the live and the
-        # compact system prompts keep the right instructions.  ``None``
-        # means "not established since load": the next set_mode() always
-        # differs and rebuilds, so a prompt read from storage cannot pin
-        # a stale mode.
-        self._mode: str | None = None
+        # Whether the leading system message has to be (re)built before
+        # the next request.  The prompt is static for the life of a
+        # conversation — rebuilding it for a mode change or compaction
+        # would invalidate the provider's whole prefix cache — so this is
+        # set only at load (the stored prompt may be stale) and cleared
+        # once a build has replaced it.
+        self._prompt_stale: bool = True
 
         # Cross-conversation context — set by the session layer before
         # the first prepare_turn() of a turn, consumed by prepare_turn().
@@ -143,9 +142,10 @@ class ContextManager:
         self._baseline_count = len(messages)
         self._has_compacted = False
         self._last_compaction = None
-        # The stored prompt's mode is unknown; force a rebuild on the next
-        # turn rather than trusting whatever mode it was written under.
-        self._mode = None
+        # The stored prompt may predate the static-prompt design (or a
+        # project-map change); force a rebuild on the next turn rather
+        # than sending bytes no build produced.
+        self._prompt_stale = True
         self._window_mgr.reset_baseline()
 
     def set_cross_conversation_context(
@@ -234,70 +234,43 @@ class ContextManager:
     # Turn preparation
     # ------------------------------------------------------------------
 
-    def set_mode(self, mode: str) -> None:
-        """Set the mode-specific instructions for the current phase.
-
-        Called by the session before each turn and again when one run
-        moves between modes — the model entering plan mode, or plan
-        approval returning to execution.  The leading system message is
-        rebuilt so the instructions match the phase actually running; the
-        persisted copy is refreshed on the next load, where the first
-        turn rebuilds anyway.
-
-        An empty buffer only records the mode: the next
-        :meth:`prepare_turn` builds from it.
-        """
-        if mode == self._mode:
-            return
-        self._mode = mode
-        if not self._messages:
-            return
-        self._replace_system_messages(
-            self._prompt_builder.build(
-                mode,
-                prior_conversation_summaries=self._prior_titles,
-            )
-        )
-
     async def prepare_turn(self, user_input: str) -> None:
         """Prepare the message list for a new agent turn.
 
-        The prompt mode is whatever :meth:`set_mode` last established —
-        the session sets it before the turn and the loop never passes
-        one.  ``"execute"`` applies while nothing has been set.
+        The system prompt is built once per conversation and then kept
+        byte-identical: there is no mode parameter, and the session never
+        asks for a rebuild between turns.  The live mode and todo list
+        reach the model as a request-only reminder on the last message
+        (see :mod:`toddler.agent.reminders`), which leaves the cached
+        prefix untouched.
 
         On the first turn (empty buffer): builds the system prompt (with
         cross-conversation summaries from
         :meth:`set_cross_conversation_context`), then appends *user_input*.
-        A reloaded conversation always rebuilds on its first turn:
-        :meth:`load` forgets the mode, so either the session's
-        :meth:`set_mode` or this method rebuilds under the current mode.
+        A buffer loaded from storage rebuilds its prompt once, on the
+        first turn after the load, because the stored copy may be stale.
 
         After this returns, :attr:`messages` is ready for LLM calls and
         :meth:`append` can be used to add assistant/tool messages.
         """
-        mode_unset = self._mode is None
-        mode = self._mode or "execute"
-        self._mode = mode
-
         if not self._messages:
             # Fresh conversation — build system prompt from scratch.
-            sys_text = self._prompt_builder.build(
-                mode,
-                prior_conversation_summaries=self._prior_titles,
-            )
-            self._messages = [Message.system(sys_text)]
-        elif mode_unset:
-            # A buffer loaded from storage carries a prompt whose mode is
-            # unknown.  Rebuild it even if the caller skipped set_mode().
-            self._replace_system_messages(
-                self._prompt_builder.build(
-                    mode,
-                    prior_conversation_summaries=self._prior_titles,
-                )
-            )
+            self._messages = [Message.system(self._build_prompt())]
+        elif self._prompt_stale:
+            # A buffer loaded from storage carries a prompt no build of
+            # this process produced.  Replace it once.
+            self._replace_system_messages(self._build_prompt())
 
         self._messages.append(Message.user(user_input))
+
+    def _build_prompt(self) -> str:
+        """Build the conversation's static system prompt, clearing the
+        stale flag."""
+        text = self._prompt_builder.build(
+            prior_conversation_summaries=self._prior_titles,
+        )
+        self._prompt_stale = False
+        return text
 
     # ------------------------------------------------------------------
     # Context window management
@@ -351,9 +324,11 @@ class ContextManager:
         :meth:`_auto_compact`; manual compaction arrives through the
         session layer's ``compact_context``).  Summarises everything
         older than the compactor's keep-recent window and, when a
-        summary was actually produced, replaces the buffer in place
-        (new compact system prompt, baseline reset) and records a
-        :class:`CompactionResult`.
+        summary was actually produced, replaces the message body in
+        place (baseline reset) and records a
+        :class:`CompactionResult`.  The leading system prompt is left
+        byte-identical: swapping it would invalidate the provider's
+        prefix cache for the retained messages behind it.
 
         Returns *None* — leaving the buffer untouched — when the
         conversation was too short to summarise or the summarisation
@@ -382,11 +357,12 @@ class ContextManager:
             before = self._window_mgr.count_tokens(self._messages)
             after = self._window_mgr.count_tokens(compacted)
 
-            # Rebuild system prompt with compact variant,
-            # preserving the current mode's instructions.
-            compact_sys = self._prompt_builder.build_compact(
-                mode=self._mode or "execute",
-                prior_conversation_summaries=self._prior_titles,
+            # A conversation reloaded and compacted before its first turn
+            # still carries a stored prompt.  Build the real one now — the
+            # only case in which compaction touches the system message; an
+            # established prompt is kept byte-identical.
+            refreshed_prompt = (
+                self._build_prompt() if self._prompt_stale else None
             )
 
             result = CompactionResult(
@@ -400,7 +376,8 @@ class ContextManager:
             # Apply compaction in-place.
             self._messages.clear()
             self._messages.extend(compacted)
-            self._replace_system_messages(compact_sys)
+            if refreshed_prompt is not None:
+                self._replace_system_messages(refreshed_prompt)
 
             # Reset baseline — the compacted list is now the canonical
             # buffer, and new_messages / new_message_count should only

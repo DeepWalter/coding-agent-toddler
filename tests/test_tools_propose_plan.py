@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from toddler.tools import HIDDEN_TOOL_NAMES
+from toddler.tools.base import MODE_PLAN
 from toddler.tools.plan import (
     PROPOSE_PLAN_NAME,
     Plan,
@@ -106,8 +107,9 @@ def test_the_tool_is_interactive_and_drawn():
     tool = _tool()
     assert tool.permission is Permission.INTERACT
     assert tool.visible is True
-    assert tool.in_default_registry is False
+    assert tool.available_modes == frozenset({MODE_PLAN})
     assert PROPOSE_PLAN_NAME not in HIDDEN_TOOL_NAMES
+    assert "Available in PLAN mode only" in tool.description
 
 
 @pytest.mark.asyncio

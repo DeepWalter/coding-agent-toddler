@@ -25,26 +25,19 @@ from toddler.tools.base import (
 )
 from toddler.tools.executor import ToolExecutor
 from toddler.tools.files import ReadFile
-from toddler.tools.plan import EnterPlanModeTool, ProposePlanTool
 from toddler.tools.policy import Permission
 from toddler.tools.registry import ToolRegistry
 from toddler.tools.shell import Shell
-from toddler.tools.todo import TODO_WRITE_USAGE, TodoState, TodoWriteTool
+from toddler.tools.todo import TODO_WRITE_USAGE
 
 
 def _every_tool() -> list[BaseTool]:
     """Every tool the agent can offer.
 
-    The registry factory covers the built-ins; ``propose_plan``,
-    ``enter_plan_mode`` and ``todo_write`` are registered outside it, by
-    the session, for a plan turn or an execution phase.
+    The factory now ships the whole catalog, session tools included — no
+    tool is registered outside it any more.
     """
-    return [
-        *create_default_registry().list_all(),
-        EnterPlanModeTool(),
-        ProposePlanTool(),
-        TodoWriteTool(TodoState()),
-    ]
+    return create_default_registry().list_all()
 
 
 def _injecting_tools() -> list[BaseTool]:
@@ -96,7 +89,9 @@ class TestSchemaInjection:
     def test_todo_write_keeps_its_own_usage_prose(self):
         """The reporting protocol is the todo tool's description to carry —
         no appended line displaces it."""
-        schema = TodoWriteTool(TodoState()).to_api_schema()
+        tool = create_default_registry().get("todo_write")
+        assert tool is not None
+        schema = tool.to_api_schema()
         assert TODO_WRITE_USAGE in schema["function"]["description"]
 
 

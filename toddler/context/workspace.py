@@ -322,30 +322,6 @@ class ProjectMapper:
 
         return "\n\n".join(sections)
 
-    def build_compact_map(self) -> str:
-        """Like :meth:`build_map` but omits the full directory tree.
-
-        Useful for injecting into every turn without consuming too many
-        tokens — includes only config files and the import graph.
-        """
-        _, py_files, config_files, _ = self._collect_all()
-
-        sections: list[str] = [
-            f"## Project Root: {self._root}",
-        ]
-
-        if config_files:
-            lines = ["## Project Configuration"]
-            for cf in sorted(config_files):
-                lines.append(f"- `{cf}`")
-            sections.append("\n".join(lines))
-
-        imports_section = self._build_import_graph(py_files)
-        if imports_section:
-            sections.append(imports_section)
-
-        return "\n\n".join(sections) if sections else ""
-
     # ------------------------------------------------------------------
     # Single-pass filesystem walk
     # ------------------------------------------------------------------

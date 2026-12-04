@@ -7,27 +7,26 @@ import pytest
 
 from toddler.tools import HIDDEN_TOOL_NAMES, create_default_registry
 from toddler.tools.base import BaseTool, ToolResult
-from toddler.tools.plan import EnterPlanModeTool, ProposePlanTool
+from toddler.tools.plan import ProposePlanTool
 from toddler.tools.registry import TOOL_CATALOG, ToolRegistry
-from toddler.tools.todo import TodoWriteTool
+from toddler.tools.todo import TodoState, TodoWriteTool
 
-#: Every tool :func:`create_default_registry` is expected to hand a session.
-#: Spelled out rather than derived from the catalog: adding a tool without
-#: registering it (or removing one that is still registered) has to fail
-#: here, or the factory's guarantee is only as good as its own source.
-BUILTIN_NAMES = {
+#: Every tool the catalog registers, in registry order.  Spelled out rather
+#: than derived from the catalog: adding a tool without registering it (or
+#: removing one that is still registered) has to fail here.  The order is
+#: pinned too — it is the order of the serialized tools block, which is
+#: part of the provider's cached prefix.
+CATALOG_NAMES = [
     "read_file", "write_file", "edit_file",
-    "shell",
-    "grep", "glob",
     "git_status", "git_diff", "git_log", "git_commit", "git_branch",
-    "ask_user",
-}
+    "enter_plan_mode", "propose_plan", "ask_user", "grep", "glob",
+    "shell", "todo_write",
+]
 
-#: What registers itself at import time — the default tools plus the ones a
-#: session arms for a phase of its own.
-CATALOG_NAMES = BUILTIN_NAMES | {
-    "enter_plan_mode", "propose_plan", "todo_write",
-}
+#: Every tool the factory hands a session.  All of them: mode differences
+#: are enforced by the availability policy, never by filtering — a changing
+#: tools block would invalidate the prefix cache.
+BUILTIN_NAMES = list(CATALOG_NAMES)
 
 
 class EchoTool(BaseTool):
@@ -205,13 +204,12 @@ class TestHiddenToolNames:
         }
         assert declared == HIDDEN_TOOL_NAMES
 
-    def test_hidden_is_not_the_same_question_as_not_default(self):
-        """Two declarations, two questions: what a session is handed, and
-        what the front-ends draw.  ``todo_write`` is hidden and not
-        shipped; ``propose_plan`` is drawn and not shipped; ``ask_user``
-        is drawn and shipped — the declarations are independent."""
+    def test_hidden_is_not_the_same_question_as_shipped(self):
+        """Two declarations, two questions: what the front-ends draw, and
+        what a session is handed.  ``todo_write`` is hidden but shipped —
+        every tool ships, so the tools block stays stable."""
         assert set(HIDDEN_TOOL_NAMES) == {"todo_write"}
-        assert set(create_default_registry().list_names()) == BUILTIN_NAMES
+        assert "todo_write" in create_default_registry()
 
 
 class TestDefaultRegistry:
@@ -223,36 +221,29 @@ class TestDefaultRegistry:
         assert create_default_registry().name == "default"
 
     def test_the_catalog_holds_every_tool_defined(self):
-        """Session-only tools included — the catalog is an inventory, not
-        the set a session gets."""
-        assert set(TOOL_CATALOG.list_names()) == CATALOG_NAMES
+        assert TOOL_CATALOG.list_names() == sorted(CATALOG_NAMES)
 
-    def test_the_factory_hands_out_every_default_tool(self):
-        assert set(create_default_registry().list_names()) == BUILTIN_NAMES
+    def test_the_factory_hands_out_every_catalog_tool(self):
+        assert create_default_registry().list_names() == sorted(BUILTIN_NAMES)
 
-    def test_a_session_only_tool_is_filtered_out(self):
-        for tool_class, name in (
-            (EnterPlanModeTool, "enter_plan_mode"),
-            (ProposePlanTool, "propose_plan"),
-            (TodoWriteTool, "todo_write"),
-        ):
-            assert tool_class.in_default_registry is False
-            assert name in TOOL_CATALOG
-            assert name not in create_default_registry()
+    def test_the_factory_preserves_the_catalog_order(self):
+        """The serialized order is part of the cached prefix — pin it."""
+        names = [
+            tool.name for tool in create_default_registry().list_all()
+        ]
+        assert names == BUILTIN_NAMES
 
-    def test_the_opt_out_is_what_does_the_filtering(self):
-        """The mechanism itself, not just the one tool using it today."""
-
-        @TOOL_CATALOG.register()
-        class SessionTool(EchoTool):
-            name = "session_tool"
-            in_default_registry = False
-
-        try:
-            assert "session_tool" in TOOL_CATALOG
-            assert "session_tool" not in create_default_registry()
-        finally:
-            TOOL_CATALOG.deregister("session_tool")
+    @pytest.mark.asyncio
+    async def test_the_factory_shares_the_passed_todo_state(self):
+        state = TodoState()
+        registry = create_default_registry(todo_state=state)
+        tool = registry.get("todo_write")
+        assert isinstance(tool, TodoWriteTool)
+        result = await tool.execute(
+            todos=[{"content": "shared", "status": "pending"}],
+        )
+        assert result.success
+        assert [item.content for item in state.items] == ["shared"]
 
     def test_each_call_builds_its_own_instances(self):
         first = create_default_registry()
@@ -270,4 +261,4 @@ class TestDefaultRegistry:
         registry.register(EchoTool())
 
         assert create_default_registry() is not TOOL_CATALOG
-        assert set(TOOL_CATALOG.list_names()) == CATALOG_NAMES
+        assert TOOL_CATALOG.list_names() == sorted(CATALOG_NAMES)

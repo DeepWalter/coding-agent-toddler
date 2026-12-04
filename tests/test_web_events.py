@@ -295,6 +295,14 @@ class TestSerializeEvent:
             ],
         }
 
+    def test_todo_update_with_an_empty_list_clears_the_panel(self):
+        """The plan-switch clear is an explicit empty frame: the console
+        store replaces its todo snapshot with it and the banner drops."""
+        assert serialize_event(TodoUpdate(items=()), ROOT) == {
+            "type": "todo_update",
+            "todos": [],
+        }
+
     def test_agent_paused(self):
         assert serialize_event(AgentPaused(
             prompt=ToolCallPrompt(

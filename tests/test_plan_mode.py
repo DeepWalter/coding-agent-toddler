@@ -24,6 +24,7 @@ from toddler.llm.base import BaseLLMProvider
 from toddler.tools.plan import Plan
 from toddler.tools.policy import Decision, FileScope, Permission, PermissionMode
 from toddler.tools.prompts import PromptAnswer
+from toddler.tools.todo import TodoItem, TodoStatus
 
 # ============================================================================
 # Helper — build a Plan with a generated id
@@ -151,7 +152,8 @@ class MockPlanLLMProvider(BaseLLMProvider):
 
     The sequence is consumed one response per LLM call; when it is
     exhausted a plain end-turn follows.  Every call records the tool list
-    and system prompt it was offered, so the phase swaps can be asserted.
+    and system prompt it was offered, so a test can assert the prefix is
+    byte-stable across the mode changes.
     """
 
     def __init__(self, sequence: list[LLMResponse] | None = None):
@@ -215,6 +217,25 @@ def _proposal(
 
 def _enter_plan(*, tool_id: str = "enter-1") -> LLMResponse:
     return tool_use_response("enter_plan_mode", {}, tool_id=tool_id)
+
+
+def _tool_names(request_tools: list[dict]) -> list[str]:
+    """The tool names of one request, in registry order."""
+    return [t["function"]["name"] for t in request_tools]
+
+
+def _request_text(message: Message) -> str:
+    """The text a request's last message actually carries on the wire.
+
+    A user message's reminder is a second content block, which the
+    provider concatenates after the user's own text; a tool message's
+    reminder is appended to its last tool_result.
+    """
+    return message.content + "".join(
+        b.tool_result_content or ""
+        for b in message.blocks
+        if b.type == "tool_result"
+    )
 
 
 class TestSessionManagerPlanWorkflow:
@@ -295,10 +316,24 @@ class TestSessionManagerPlanWorkflow:
         assert paused.prompt.description == "Mock Plan"
         assert len(paused.prompt.choices.data) == 3
         # The proposal is a tool call in the same run — no tool-less
-        # proposal request follows it, and todo_write is not offered yet.
-        first_tools = {t["function"]["name"] for t in llm.tools_history[0]}
+        # proposal request follows it.  Every tool is registered even in
+        # PLAN: the serialized list is part of the cached prefix.
+        first_tools = _tool_names(llm.tools_history[0])
+        assert len(first_tools) == 15
         assert "propose_plan" in first_tools
-        assert "todo_write" not in first_tools
+        assert "todo_write" in first_tools
+        # The first request of the plan turn carries the reminder on a
+        # request-local copy of the user message.
+        first_request = llm.messages_history[0][-1]
+        assert first_request.role == "user"
+        assert "Current mode: PLAN" in _request_text(first_request)
+        # The stored message is clean — the closing tag only ever appears
+        # in a request-only reminder (the system prompt's prose mentions
+        # the opening tag but never closes it).
+        assert all(
+            "</system-reminder>" not in _request_text(msg)
+            for msg in session_mgr.context.messages
+        )
 
     @pytest.mark.asyncio
     async def test_approve_executes_in_the_same_run(self, session_mgr, llm):
@@ -323,10 +358,12 @@ class TestSessionManagerPlanWorkflow:
         assert ends[0].result.success
         assert "approved" in ends[0].result.output
 
-        second_tools = {t["function"]["name"] for t in llm.tools_history[1]}
-        assert "todo_write" in second_tools
-        assert "propose_plan" not in second_tools
-        assert "Current Mode: EXECUTE" in session_mgr.context.messages[0].content
+        # The tools and prompt are byte-identical across the mode change.
+        # No todos are live, so the EXECUTE request carries no reminder.
+        assert llm.tools_history[0] == llm.tools_history[1]
+        assert llm.system_prompts[0] == llm.system_prompts[1]
+        second_request = llm.messages_history[1][-1]
+        assert "<system-reminder>" not in _request_text(second_request)
 
     @pytest.mark.asyncio
     async def test_the_title_rides_only_the_first_request(
@@ -611,18 +648,22 @@ class TestSessionManagerPlanWorkflow:
         )
         assert paused is not None
 
-        first_tools = {t["function"]["name"] for t in llm.tools_history[0]}
-        assert "enter_plan_mode" in first_tools
-        assert "todo_write" in first_tools
-        assert "propose_plan" not in first_tools
+        # The tool list never changes — availability is evaluated per call.
+        assert llm.tools_history[0] == llm.tools_history[1]
+        assert len(_tool_names(llm.tools_history[0])) == 15
+        # One system prompt documents both modes and survives the switch.
+        assert llm.system_prompts[0] == llm.system_prompts[1]
+        assert "### EXECUTE" in llm.system_prompts[0]
+        assert "### PLAN (Research)" in llm.system_prompts[0]
 
-        second_tools = {t["function"]["name"] for t in llm.tools_history[1]}
-        assert "propose_plan" in second_tools
-        assert "enter_plan_mode" not in second_tools
-        assert "todo_write" not in second_tools
+        # The second request's tail reminder announces the new mode; the
+        # first request in EXECUTE carries no mode reminder.
+        first_request = llm.messages_history[0][-1]
+        assert "<system-reminder>" not in _request_text(first_request)
+        second_request = llm.messages_history[1][-1]
+        assert second_request.role == "tool"
+        assert "Current mode: PLAN" in _request_text(second_request)
 
-        assert "Current Mode: EXECUTE" in llm.system_prompts[0]
-        assert "Current Mode: PLAN (Research)" in llm.system_prompts[1]
         assert session_mgr.mode_label == "PLAN"
         assert session_mgr.permission_mode is PermissionMode.MANUAL
 
@@ -635,9 +676,10 @@ class TestSessionManagerPlanWorkflow:
         assert ends[0].result is not None and ends[0].result.success
 
     @pytest.mark.asyncio
-    async def test_approval_does_not_rearm_the_entry_tool(
+    async def test_approval_keeps_the_prefix_stable(
         self, session_mgr, llm,
     ):
+        """Enter and approval leave the tools and system prompt byte-equal."""
         llm._sequence = [
             _enter_plan(), _proposal(), text_response("Executing plan."),
         ]
@@ -647,18 +689,21 @@ class TestSessionManagerPlanWorkflow:
         assert await self._answer(session_mgr, paused, 0) is True
         await self._collect(gen)
 
-        third_tools = {t["function"]["name"] for t in llm.tools_history[2]}
-        assert "todo_write" in third_tools
-        assert "enter_plan_mode" not in third_tools
-        assert "propose_plan" not in third_tools
-        assert "Current Mode: EXECUTE" in llm.system_prompts[2]
+        assert llm.tools_history[0] == llm.tools_history[1]
+        assert llm.tools_history[1] == llm.tools_history[2]
+        assert len(set(llm.system_prompts[:3])) == 1
+        # No todos are live, so the post-approval request is reminder-free.
+        third_request = llm.messages_history[2][-1]
+        assert "</system-reminder>" not in _request_text(third_request)
 
     @pytest.mark.asyncio
-    async def test_the_next_user_turn_rearms_the_entry_tool(
+    async def test_the_plan_entry_cap_resets_on_the_next_turn(
         self, session_mgr, llm,
     ):
         llm._sequence = [
             _enter_plan(), _proposal(), text_response("Executing plan."),
+            _enter_plan(tool_id="enter-2"),
+            _proposal(tool_id="plan-2"),
         ]
         gen = session_mgr.process_turn("add a small helper")
         _, paused = await self._until_paused(gen)
@@ -666,14 +711,20 @@ class TestSessionManagerPlanWorkflow:
         assert await self._answer(session_mgr, paused, 0) is True
         await self._collect(gen)
 
-        await self._collect(session_mgr.process_turn("fix a typo"))
-        next_tools = {t["function"]["name"] for t in llm.tools_history[3]}
-        assert "enter_plan_mode" in next_tools
-        assert "todo_write" in next_tools
-        assert "propose_plan" not in next_tools
+        # The next turn may enter plan mode again — one cycle per turn.
+        gen = session_mgr.process_turn("do more")
+        events, paused = await self._until_paused(gen)
+        assert paused is not None and paused.tool_id == "plan-2"
+        ends = [
+            e for e in events
+            if isinstance(e, ToolCallEnd)
+            and e.tool_name == "enter_plan_mode"
+        ]
+        assert len(ends) == 1
+        assert ends[0].result is not None and ends[0].result.success
 
     @pytest.mark.asyncio
-    async def test_a_forced_plan_turn_never_offers_the_entry_tool(
+    async def test_a_forced_plan_turn_still_registers_every_tool(
         self, session_mgr, llm,
     ):
         llm._sequence = [_proposal(), text_response("Executing plan.")]
@@ -682,10 +733,7 @@ class TestSessionManagerPlanWorkflow:
         )
         _, paused = await self._until_paused(gen)
         assert paused is not None
-        first_tools = {t["function"]["name"] for t in llm.tools_history[0]}
-        assert "propose_plan" in first_tools
-        assert "enter_plan_mode" not in first_tools
-        assert "todo_write" not in first_tools
+        assert len(_tool_names(llm.tools_history[0])) == 15
         assert await self._answer(session_mgr, paused, 0) is True
         await self._collect(gen)
 
@@ -706,26 +754,56 @@ class TestSessionManagerPlanWorkflow:
         assert session_mgr.permission_mode is PermissionMode.MANUAL
 
     @pytest.mark.asyncio
-    async def test_todos_survive_the_switch(self, session_mgr, llm):
+    async def test_open_todos_block_model_initiated_entry_until_cleared(
+        self, session_mgr, llm,
+    ):
+        """Unfinished work refuses the switch; clearing the list in the
+        same message lets the next call in it enter."""
         llm._sequence = [
-            tool_use_response(
-                "todo_write",
-                {"todos": [{"content": "Keep me", "status": "pending"}]},
-                tool_id="todo-1",
+            LLMResponse(
+                messages=[Message.assistant([
+                    MessageBlock.tool_use_block(
+                        "todo-1", "todo_write",
+                        {"todos": [{"content": "Keep me", "status": "pending"}]},
+                    ),
+                    MessageBlock.tool_use_block(
+                        "enter-1", "enter_plan_mode", {},
+                    ),
+                ])],
+                stop_reason="tool_use",
+                usage=TokenUsage(input_tokens=10, output_tokens=5),
             ),
-            _enter_plan(),
+            LLMResponse(
+                messages=[Message.assistant([
+                    MessageBlock.tool_use_block(
+                        "todo-2", "todo_write", {"todos": []},
+                    ),
+                    MessageBlock.tool_use_block(
+                        "enter-2", "enter_plan_mode", {},
+                    ),
+                ])],
+                stop_reason="tool_use",
+                usage=TokenUsage(input_tokens=10, output_tokens=5),
+            ),
             _proposal(),
-            text_response("Executing plan."),
         ]
         gen = session_mgr.process_turn("add a small helper")
-        _, paused = await self._until_paused(gen)
+        events, paused = await self._until_paused(gen)
         assert paused is not None
-        assert [item.content for item in session_mgr.todos] == ["Keep me"]
-        assert await self._answer(session_mgr, paused, 0) is True
-        await self._collect(gen)
-        assert [item.content for item in session_mgr.todos] == ["Keep me"]
-        third_tools = {t["function"]["name"] for t in llm.tools_history[3]}
-        assert "todo_write" in third_tools
+
+        ends = [
+            e for e in events
+            if isinstance(e, ToolCallEnd)
+            and e.tool_name == "enter_plan_mode"
+        ]
+        # First refused (open todos), second accepted after the clear.
+        assert len(ends) == 2
+        assert ends[0].result is not None
+        assert not ends[0].result.success
+        assert "unfinished items" in (ends[0].result.error or "")
+        assert ends[1].result is not None
+        assert ends[1].result.success
+        assert session_mgr.state_machine.is_plan
 
     @pytest.mark.asyncio
     async def test_a_later_call_in_the_same_message_fails_cleanly(
@@ -760,11 +838,298 @@ class TestSessionManagerPlanWorkflow:
         assert ends["enter_plan_mode"].result.success
         assert ends["todo_write"].result is not None
         assert ends["todo_write"].result.success is False
-        assert "Unknown tool" in (ends["todo_write"].result.error or "")
+        # Registered but unavailable now — not "Unknown tool" any more.
+        assert "not available in PLAN mode" in (
+            ends["todo_write"].result.error or ""
+        )
 
-        second_tools = {t["function"]["name"] for t in llm.tools_history[1]}
-        assert "propose_plan" in second_tools
-        assert "todo_write" not in second_tools
+        assert llm.tools_history[0] == llm.tools_history[1]
+
+
+    # ------------------------------------------------------------------
+    # Availability enforcement
+    # ------------------------------------------------------------------
+
+    @pytest.mark.asyncio
+    async def test_propose_plan_in_execute_is_refused_without_a_pause(
+        self, session_mgr, llm,
+    ):
+        llm._sequence = [_proposal(), text_response("Continuing.")]
+        events = await self._collect(session_mgr.process_turn("fix a typo"))
+        assert not any(isinstance(e, AgentPaused) for e in events)
+        ends = [
+            e for e in events
+            if isinstance(e, ToolCallEnd) and e.tool_name == "propose_plan"
+        ]
+        assert len(ends) == 1
+        assert ends[0].result is not None
+        assert not ends[0].result.success
+        assert "not available in EXECUTE mode" in (
+            ends[0].result.error or ""
+        )
+        # The refusal is a failed result, not a stop: the model retries.
+        assert llm.call_count == 2
+
+    @pytest.mark.asyncio
+    async def test_enter_plan_mode_in_plan_is_refused(
+        self, session_mgr, llm,
+    ):
+        llm._sequence = [
+            text_response("Still researching."),
+            _enter_plan(),
+            _proposal(),
+        ]
+        await self._collect(session_mgr.process_turn(
+            "refactor the database layer", force_plan=True,
+        ))
+        gen = session_mgr.process_turn("continue")
+        events, paused = await self._until_paused(gen)
+        assert paused is not None
+        ends = [
+            e for e in events
+            if isinstance(e, ToolCallEnd)
+            and e.tool_name == "enter_plan_mode"
+        ]
+        assert len(ends) == 1
+        assert ends[0].result is not None
+        assert not ends[0].result.success
+        assert "not available in PLAN mode" in (ends[0].result.error or "")
+
+    @pytest.mark.asyncio
+    async def test_enter_plan_mode_after_entry_is_refused(
+        self, session_mgr, llm,
+    ):
+        llm._sequence = [
+            _enter_plan(),
+            _enter_plan(tool_id="enter-2"),
+            _proposal(),
+        ]
+        gen = session_mgr.process_turn("add a small helper")
+        events, paused = await self._until_paused(gen)
+        assert paused is not None
+        ends = [
+            e for e in events
+            if isinstance(e, ToolCallEnd)
+            and e.tool_name == "enter_plan_mode"
+        ]
+        assert len(ends) == 2
+        assert ends[0].result is not None and ends[0].result.success
+        assert ends[1].result is not None and not ends[1].result.success
+        # Once the turn is in PLAN, the mode rule answers first.
+        assert "not available in PLAN mode" in (ends[1].result.error or "")
+
+    @pytest.mark.asyncio
+    async def test_clearing_todos_does_not_restore_the_plan_cycle(
+        self, session_mgr, llm,
+    ):
+        """A turn that starts in PLAN keeps its spent cycle even after the
+        approved plan moves it to EXECUTE and the list is cleared."""
+        llm._sequence = [
+            _proposal(),
+            LLMResponse(
+                messages=[Message.assistant([
+                    MessageBlock.tool_use_block(
+                        "todo-1", "todo_write", {"todos": []},
+                    ),
+                    MessageBlock.tool_use_block(
+                        "enter-2", "enter_plan_mode", {},
+                    ),
+                ])],
+                stop_reason="tool_use",
+                usage=TokenUsage(input_tokens=10, output_tokens=5),
+            ),
+            text_response("Done."),
+        ]
+        gen = session_mgr.process_turn(
+            "refactor the database layer", force_plan=True,
+        )
+        _, paused = await self._until_paused(gen)
+        assert await self._answer(session_mgr, paused, 0) is True
+        events = await self._collect(gen)
+
+        ends = {
+            e.tool_name: e for e in events if isinstance(e, ToolCallEnd)
+        }
+        assert ends["todo_write"].result is not None
+        assert ends["todo_write"].result.success
+        assert ends["enter_plan_mode"].result is not None
+        assert not ends["enter_plan_mode"].result.success
+        assert "already used its plan cycle" in (
+            ends["enter_plan_mode"].result.error or ""
+        )
+
+    @pytest.mark.asyncio
+    async def test_all_completed_todos_do_not_block_entry(
+        self, session_mgr, llm,
+    ):
+        llm._sequence = [
+            tool_use_response(
+                "todo_write",
+                {"todos": [{"content": "done", "status": "completed"}]},
+                tool_id="todo-1",
+            ),
+            _enter_plan(),
+            _proposal(),
+        ]
+        gen = session_mgr.process_turn("add a small helper")
+        events, paused = await self._until_paused(gen)
+        assert paused is not None
+        ends = {
+            e.tool_name: e for e in events if isinstance(e, ToolCallEnd)
+        }
+        assert ends["todo_write"].result is not None
+        assert ends["todo_write"].result.success
+        assert ends["enter_plan_mode"].result is not None
+        assert ends["enter_plan_mode"].result.success
+
+    # ------------------------------------------------------------------
+    # Request-only reminders
+    # ------------------------------------------------------------------
+
+    @pytest.mark.asyncio
+    async def test_todo_reminder_rides_the_request_not_the_context(
+        self, session_mgr, llm,
+    ):
+        llm._sequence = [
+            tool_use_response(
+                "todo_write",
+                {"todos": [{"content": "Do the thing", "status": "in_progress"}]},
+                tool_id="todo-1",
+            ),
+            text_response("Working."),
+        ]
+        await self._collect(session_mgr.process_turn("do it"))
+
+        second_request = llm.messages_history[1][-1]
+        assert second_request.role == "tool"
+        reminder = _request_text(second_request)
+        assert "Current mode: EXECUTE. Todo list:" in reminder
+        assert "- [>] Do the thing" in reminder
+
+        # Nothing in the buffer or storage carries a reminder.  The
+        # closing tag is the sentinel: the system prompt's prose names the
+        # opening tag without ever closing one.
+        for msg in session_mgr.context.messages:
+            assert "</system-reminder>" not in _request_text(msg)
+        stored = session_mgr.storage_manager.get_messages(
+            session_id=session_mgr.session.id,
+            conversation_id=session_mgr.conversation.id,
+        )
+        for msg in stored:
+            assert "</system-reminder>" not in _request_text(msg)
+
+    @pytest.mark.asyncio
+    async def test_all_completed_todos_produce_no_reminder(
+        self, session_mgr, llm,
+    ):
+        llm._sequence = [
+            tool_use_response(
+                "todo_write",
+                {"todos": [{"content": "done", "status": "completed"}]},
+                tool_id="todo-1",
+            ),
+            text_response("Working."),
+        ]
+        await self._collect(session_mgr.process_turn("do it"))
+        second_request = llm.messages_history[1][-1]
+        assert "</system-reminder>" not in _request_text(second_request)
+
+    # ------------------------------------------------------------------
+    # PLAN with unfinished todos: warning + clear
+    # ------------------------------------------------------------------
+
+    @pytest.mark.asyncio
+    async def test_plan_turn_clears_unfinished_todos_and_says_so(
+        self, session_mgr, llm,
+    ):
+        llm._sequence = [
+            tool_use_response(
+                "todo_write",
+                {"todos": [{"content": "Keep me", "status": "pending"}]},
+                tool_id="todo-1",
+            ),
+            text_response("Noted."),
+            _proposal(),
+        ]
+        await self._collect(session_mgr.process_turn("track this"))
+        assert [item.content for item in session_mgr.todos] == ["Keep me"]
+
+        gen = session_mgr.process_turn("plan it", force_plan=True)
+        events, paused = await self._until_paused(gen)
+        assert paused is not None
+        updates = [e for e in events if isinstance(e, TodoUpdate)]
+        assert len(updates) == 1
+        assert updates[0].items == ()
+        assert session_mgr.todos == ()
+
+        first_request = llm.messages_history[2][-1]
+        assert "cleared for planning" in _request_text(first_request)
+
+    @pytest.mark.asyncio
+    async def test_a_sticky_plan_clears_on_its_first_input(
+        self, session_mgr, llm,
+    ):
+        session_mgr._todo_state.replace(
+            (TodoItem("Keep me", TodoStatus.PENDING),),
+        )
+        session_mgr.state_machine.begin_turn(force_plan=True)
+        llm._sequence = [_proposal()]
+        gen = session_mgr.process_turn("continue")
+        events, paused = await self._until_paused(gen)
+        assert paused is not None
+        updates = [e for e in events if isinstance(e, TodoUpdate)]
+        assert len(updates) == 1 and updates[0].items == ()
+        assert session_mgr.todos == ()
+
+    @pytest.mark.asyncio
+    async def test_plan_todo_warning_truth_table(self, session_mgr):
+        assert session_mgr.plan_todo_warning is False
+
+        session_mgr.state_machine.flag_plan_pending()
+        assert session_mgr.plan_todo_warning is False
+        assert session_mgr.plan_todo_warning_for(force_plan=True) is False
+
+        session_mgr._todo_state.replace(
+            (TodoItem("a", TodoStatus.PENDING),),
+        )
+        assert session_mgr.plan_todo_warning is True
+        assert session_mgr.plan_todo_warning_for(force_plan=True) is True
+
+        session_mgr._todo_state.replace(
+            (TodoItem("a", TodoStatus.COMPLETED),),
+        )
+        assert session_mgr.plan_todo_warning is False
+
+        # An open plan with unfinished items warns too.
+        session_mgr._todo_state.replace(
+            (TodoItem("a", TodoStatus.IN_PROGRESS),),
+        )
+        session_mgr.state_machine.clear_plan_pending()
+        assert session_mgr.plan_todo_warning is False
+        session_mgr.state_machine.begin_turn(force_plan=True)
+        assert session_mgr.plan_todo_warning is True
+
+    @pytest.mark.asyncio
+    async def test_slash_commands_do_not_clear_todos(
+        self, session_mgr, llm,
+    ):
+        from toddler.cli.commands import SlashCommandDispatcher
+
+        llm._sequence = [
+            tool_use_response(
+                "todo_write",
+                {"todos": [{"content": "Keep me", "status": "pending"}]},
+                tool_id="todo-1",
+            ),
+            text_response("Noted."),
+        ]
+        await self._collect(session_mgr.process_turn("track this"))
+        assert [item.content for item in session_mgr.todos] == ["Keep me"]
+
+        dispatcher = SlashCommandDispatcher(session_mgr=session_mgr)
+        result = await dispatcher.dispatch("/mode auto")
+        assert result.continue_repl
+        assert [item.content for item in session_mgr.todos] == ["Keep me"]
 
 
 class TestModeDisplayLabel:

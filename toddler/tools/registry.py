@@ -150,12 +150,9 @@ class ToolRegistry:
 # ---------------------------------------------------------------------------
 
 #: The registry the tools decorate into as their modules are imported
-#: (``@TOOL_CATALOG.register()``) — every tool in the codebase, whether
-#: a session starts with it or not (see
-#: :attr:`~toddler.tools.base.BaseTool.in_default_registry`).
+#: (``@TOOL_CATALOG.register()``) — every tool in the codebase.
 #:
 #: A catalog of definitions, not a registry to run with: a session gets its
 #: own, built from here by :func:`~toddler.tools.create_default_registry`,
-#: so the tools that come and go at runtime — ``todo_write`` registered for
-#: a plan phase alone, test doubles — never touch the definitions.
+#: so a test double or a runtime mutation never touches the definitions.
 TOOL_CATALOG = ToolRegistry(name="catalog")

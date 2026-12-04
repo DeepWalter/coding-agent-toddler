@@ -2,8 +2,10 @@
 
 Importing the tool modules below is load-bearing: each tool class registers
 itself with ``@TOOL_CATALOG.register()`` at definition time, which is
-what makes it available to :func:`create_default_registry`.  The plan tool
-is imported for the same reason, even though it opts out of the default set.
+what makes it available to :func:`create_default_registry`.  Every catalog
+tool ships in every session's registry — mode differences are enforced by
+the availability policy, never by adding or removing tools, so the
+serialized tool list stays stable for the provider's prefix cache.
 """
 
 from toddler.tools.base import BaseTool, ToolCall, ToolResult
@@ -129,21 +131,25 @@ HIDDEN_TOOL_NAMES = frozenset(
 
 
 def create_default_registry(
-    *, scope_policy: FileScopePolicy | None = None
+    *,
+    scope_policy: FileScopePolicy | None = None,
+    todo_state: TodoState | None = None,
 ) -> ToolRegistry:
-    """Return a :class:`ToolRegistry` holding every default tool.
+    """Return a :class:`ToolRegistry` holding every catalog tool.
 
     The tool modules above register themselves at import time (each class
     decorates itself with ``@TOOL_CATALOG.register()``), so this factory
     has no list to keep in sync — define a tool, import its module, and it
-    is here unless it opts out with
-    :attr:`~toddler.tools.base.BaseTool.in_default_registry`.
+    is here.  Nothing is filtered: the registry is the same 15 tools in
+    every mode and every turn, which is what keeps the provider's prefix
+    cache warm.  Whether a call may run is the availability policy's
+    question, not the registry's.
 
     Every call builds new instances: the caller owns the registry it gets,
-    free to add ``todo_write`` for an execution phase or drop a tool, without
-    reaching the definitions or any other session.  *scope_policy* is the
-    session's, handed to each tool so it can place the files a call names;
-    a tool that never receives one falls back to the working directory.
+    free to add or drop a tool without reaching the definitions or any
+    other session.  *scope_policy* is the session's, handed to each tool so
+    it can place the files a call names; a tool that never receives one
+    falls back to the working directory.
 
     Parameters
     ----------
@@ -151,9 +157,18 @@ def create_default_registry(
         Where this session's workspace and restricted paths are.  Built
         by :class:`~toddler.session.manager.SessionManager`, which owns
         the working directory the tools run in.
+    todo_state:
+        The session's shared todo list.  ``todo_write`` mutates it, so
+        the session hands in the one it also reads; a fresh state is
+        created when omitted (a test building a bare registry).
     """
     registry = ToolRegistry(name="default")
-    for tool in TOOL_CATALOG.list_all():
-        if tool.in_default_registry:
-            registry.register(type(tool)(scope_policy=scope_policy))
+    state = todo_state if todo_state is not None else TodoState()
+    for definition in TOOL_CATALOG.list_all():
+        tool = (
+            TodoWriteTool(state, scope_policy=scope_policy)
+            if isinstance(definition, TodoWriteTool)
+            else type(definition)(scope_policy=scope_policy)
+        )
+        registry.register(tool)
     return registry
