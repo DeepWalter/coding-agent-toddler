@@ -44,8 +44,12 @@ Decisions:
   upcoming mode.
 - `hello.todos` stays a display-only snapshot: an idle reconnect may see
   the last turn's list; the next turn start clears it.
-- `ContextManager` stays mode- and todo-agnostic.  Request decoration is
-  still a request-only copy; the reminder now comes from
+- `ContextManager` owns request decoration: a new
+  `request_messages(reminder)` compacts, returns a request-only copy, and
+  appends the reminder.  It stays mode- and todo-agnostic — it receives
+  the text, not the state.  Agents that want no reminders (a specialized
+  explorer, say) simply call it without one, or use `get_messages()` for
+  the raw buffer.  The reminder text comes from
   `AgentLoopState.request_reminder()`.
 
 Non-goals: a `ToolManager` façade, moving availability into `tools/`, and
@@ -163,8 +167,10 @@ class AgentLoopState:
   state = state or AgentLoopState(mode=MODE_EXECUTE)
   ```
   A direct caller without a session still works.
-- Per request: `reminder = state.request_reminder()` instead of the
-  callable, then `append_reminder(messages, reminder)`.
+- Per request: `messages = await self._ctx.request_messages(
+  state.request_reminder())` — the loop no longer knows about reminders or
+  copies; it asks the context for the request envelope.  The loop drops
+  its `append_reminder` import.
 - `_execute_tool_calls(..., state)`: the pre-gate check becomes
   `self._availability.unavailable_reason(call.tool_name, state)`.
   Evaluated per call, so a mid-batch `enter_plan_mode` is seen live.
@@ -178,14 +184,58 @@ hook.  The session wires it to the current turn state (defense in depth);
 the executor does not learn about `AgentLoopState`, which avoids a
 `tools -> agent` import and a package cycle.
 
-## 4. Simplify the reminders
+## 4. Move request decoration into the context manager
+
+### New `toddler/context/reminders.py`
+
+- Move `REMINDER_OPEN`, `REMINDER_CLOSE`, and `append_reminder` here from
+  `toddler/agent/reminders.py`.  They manipulate `Message` objects only
+  and import `toddler.llm`, so context stays free of tools and agent
+  imports.
+- `append_reminder` keeps its contract: return a new list, decorate the
+  last message (last `tool_result` block or a user content block), never
+  mutate the source.
+
+### `toddler/context/manager.py`
+
+```python
+async def request_messages(
+    self, reminder: str | None = None,
+) -> list[Message]:
+    """Return a request-ready copy of the buffer.
+
+    Auto-compacts first, then decorates the last message with *reminder*.
+    The buffer is never mutated: this is the list to send, not the list
+    to persist.  A caller that wants no reminder — a specialized agent
+    with its own prompt, say — omits it.
+    """
+    await self._auto_compact()
+    return append_reminder(self._messages, reminder)
+```
+
+- `get_messages()` is unchanged: it returns the live buffer (still used by
+  compaction tests and any caller that wants no envelope).  The two
+  methods have deliberately different identity semantics; the distinct
+  name is what makes that visible.
+- `AgentLoop` calls `request_messages(state.request_reminder())` instead
+  of `get_messages()` plus `append_reminder`.
+- The method takes the built reminder, not the `AgentLoopState`: passing
+  the state would make `context/` import `agent/` (or need a one-method
+  Protocol).  The split is cleaner this way — the state owns what the
+  reminder says, the context owns how a request is assembled.
+- A context manager built for a different agent needs no flags: passing
+  no reminder is the opt-out, and a subclass can override the builder
+  without inheriting any state.
 
 ### `toddler/agent/reminders.py`
 
-- `plan_mode_reminder()` takes no arguments and no longer emits the
-  "previous todo list was cleared" lines.
-- `todo_reminder(items)` is unchanged.
-- `append_reminder` is unchanged: request-only, appended, never persisted.
+- Keep the builders: `plan_mode_reminder()` takes no arguments and no
+  longer emits the "previous todo list was cleared" lines;
+  `todo_reminder(items)` is unchanged.
+- They stay in `agent/` because they import `toddler.tools.todo`, and
+  importing the tools package from `context/` would register the whole
+  catalog at import time — the same reason the builder avoids
+  `toddler.tools`.
 
 ### `toddler/session/manager.py`
 
@@ -280,7 +330,16 @@ Update:
     executed;
   - replace the reminder test with a state carrying unfinished todos:
     the request's last message carries the reminder, the buffer does not;
-  - a default `run()` without a state still works.
+  - a default `run()` without a state still works;
+  - move the `append_reminder` unit tests out to the context tests.
+- New `tests/test_context_request.py`:
+  - `request_messages()` with no reminder returns a copy, not the buffer;
+  - with a reminder, the last tool-result block / user content block is
+    decorated and the source message is untouched;
+  - `request_messages` auto-compacts first (a long buffer is folded before
+    decoration);
+  - the decorated list is never reachable through `messages` or
+    `new_messages`.
 - New `tests/test_agent_loop_state.py`: reminder selection (PLAN always,
   EXECUTE only with unfinished todos), `has_open_todos`, `is_plan`.
 - `tests/test_tool_availability.py`: build states instead of closures;
@@ -337,6 +396,16 @@ Update:
   state, so existing tests and direct constructions keep working.
 - **Executor defense in depth:** the session closure reads the current
   `_loop_state`; outside a turn it allows (no calls are made there).
+- **Request copies:** `request_messages()` always returns a new list;
+  `get_messages()` keeps returning the live buffer.  A caller must never
+  append to the decorated list expecting persistence — that is why the
+  method is separate.
+- **Specialized agents:** a context manager for an explorer (different
+  system prompt, no reminders) needs no flag or state type; it calls
+  `request_messages()` without a reminder or `get_messages()` directly.
+- **Reminder builders stay in `agent/`:** moving them into `context/`
+  would import `toddler.tools.todo` there, which registers the whole tool
+  catalog at import time — the coupling the prompt builder already avoids.
 
 ## 9. Verification
 
@@ -347,8 +416,9 @@ cd /Users/jiaxiao/PycharmProjects/playground/agents/coding
 
 .venv/bin/python -m pytest -q \
   tests/test_agent_loop.py tests/test_agent_loop_state.py \
-  tests/test_plan_mode.py tests/test_tool_availability.py \
-  tests/test_tools_todo.py tests/test_web_ws.py tests/test_web_events.py \
+  tests/test_context_request.py tests/test_plan_mode.py \
+  tests/test_tool_availability.py tests/test_tools_todo.py \
+  tests/test_web_ws.py tests/test_web_events.py \
   tests/test_renderer.py tests/test_dummy_provider.py
 
 .venv/bin/python -m pytest -q
@@ -366,8 +436,9 @@ plan flows still require a TTY at the approval gate (unchanged).
 1. `refactor(session): move the agent state machine into session` — the
    move plus import/doc updates.
 2. `refactor(agent): track turn state in AgentLoopState` — the state class,
-   state-based availability, loop wiring, turn-start reset, the renamed
-   warning property and text, the CLI consumer (required when the old name
+   state-based availability, loop wiring, `ContextManager.request_messages`
+   and the reminder module move, turn-start reset, the renamed warning
+   property and text, the CLI consumer (required when the old name
    disappears), and all affected tests.
 3. `feat(web): generalize the todo reset warning` — the App/Dock/InputBar
    prop and banner rename, plus the design-record updates.
