@@ -21,7 +21,7 @@ from toddler.agent.events import (
     ToolCallEnd,
 )
 from toddler.agent.loop import AgentLoop
-from toddler.agent.reminders import plan_mode_reminder, todo_reminder
+from toddler.agent.loop_state import AgentLoopState
 from toddler.agent.tool_availability import ToolAvailabilityPolicy
 from toddler.checkpoint import create_checkpoint_callback
 from toddler.checkpoint.manager import CheckpointManager
@@ -43,7 +43,7 @@ from toddler.session.models import MAX_TITLE_LENGTH, Conversation, Session
 from toddler.session.state_machine import AgentMode, AgentStateMachine
 from toddler.session.storage import StorageManager
 from toddler.tools import create_default_registry
-from toddler.tools.base import ToolResult
+from toddler.tools.base import MODE_EXECUTE, MODE_PLAN, ToolResult
 from toddler.tools.executor import ToolExecutor
 from toddler.tools.plan import ENTER_PLAN_MODE_NAME, PROPOSE_PLAN_NAME
 from toddler.tools.policy import (
@@ -59,11 +59,10 @@ from toddler.tools.todo import (
 
 logger = logging.getLogger(__name__)
 
-#: Shown above the input dock when a turn is about to start in PLAN while
-#: the todo list still has unfinished items — that input clears the list.
-PLAN_TODO_WARNING = (
-    "Plan mode has unfinished todos. Your next message will clear the "
-    "list; switch to manual/auto to keep it."
+#: Shown above the input dock while the todo list still has unfinished
+#: items — the next message starts a turn, and every turn starts empty.
+TODO_RESET_WARNING = (
+    "Unfinished todos will be cleared when your next message starts a turn."
 )
 
 # ======================================================================
@@ -125,12 +124,12 @@ class SessionManager:
         # Session-scoped and in memory.
         self._todo_state = TodoState()
 
-        # Plan-mode bookkeeping.  ``_plan_entries`` counts entries this
-        # turn — the availability policy caps it at one.  The flag marks a
-        # todo list cleared on the way into PLAN so the plan reminder can
-        # say so; entering execution or leaving PLAN resets it.
-        self._plan_entries = 0
-        self._todos_cleared_for_plan = False
+        # The live state one turn runs against.  Created by process_turn
+        # after begin_turn; the loop reads it, the two plan transitions
+        # below write its mode, and a turn's end drops it.  The todo
+        # object it points at is session-scoped; the contents are reset
+        # at every turn start.
+        self._loop_state: AgentLoopState | None = None
 
         # Where the tools' files live — the working directory the registry
         # hands to every tool, so a tool can place the paths a call names
@@ -147,20 +146,13 @@ class SessionManager:
             scope_policy=self._scope_policy,
             todo_state=self._todo_state,
         )
-        self._availability = ToolAvailabilityPolicy(
-            self._registry,
-            mode_hint=self._sm.get_mode_hint,
-            has_open_todos=lambda: has_unfinished_todos(
-                self._todo_state.items,
-            ),
-            plan_entries=lambda: self._plan_entries,
-        )
+        self._availability = ToolAvailabilityPolicy(self._registry)
         self._executor = ToolExecutor(
             self._registry,
             checkpoint_cb=create_checkpoint_callback(
                 ckpt_manager=self._ckpt_mgr,
             ),
-            unavailable_reason=self._availability.unavailable_reason,
+            unavailable_reason=self._unavailable_reason,
         )
 
         # Current session + context (set via resolve())
@@ -527,10 +519,25 @@ class SessionManager:
         # leftover (FINISHED, or an interrupted EXECUTING) itself.
         self._sm.begin_turn(force_plan=force_plan)
 
-        # One plan cycle per turn: a turn that starts in PLAN has spent
-        # it already, so enter_plan_mode is refused for the rest of the
-        # turn.  The next turn starts the count over.
-        self._plan_entries = int(self._sm.is_plan)
+        # Todos belong to one turn.  Clear the previous turn's list (if
+        # any) and tell the front-ends: the list a finished, cancelled,
+        # or failed turn left behind is a display-only snapshot, and the
+        # next turn regenerates what it needs from the transcript.
+        # reset() clears the emitted snapshot too, so the explicit empty
+        # update is what removes the panel.
+        had_todos = bool(self._todo_state.items)
+        self._todo_state.reset()
+        if had_todos:
+            yield TodoUpdate(items=())
+
+        # The live state this turn runs against.  A turn that starts in
+        # PLAN has already spent its plan cycle, so enter_plan_mode is
+        # refused from its first request.
+        self._loop_state = AgentLoopState(
+            mode=self._sm.get_mode_hint(),
+            todos=self._todo_state,
+            plan_entries=int(self._sm.is_plan),
+        )
 
         # --- Collect prior conversation summaries ---
         prior_titles = self._get_prior_titles()
@@ -541,71 +548,67 @@ class SessionManager:
         if self._sm.is_plan:
             self._pin_manual_for_plan()
 
-        # A plan turn starts from a clean board: the contract is
-        # research-only, so a list carried in from an earlier execute
-        # turn is cleared (the warning above the input dock said so).
-        # reset() clears the emitted snapshot too, so the explicit empty
-        # update is what removes the panel.
-        if self._sm.is_plan and has_unfinished_todos(self._todo_state.items):
-            self._todo_state.reset()
-            self._todos_cleared_for_plan = True
-            yield TodoUpdate(items=())
-
         # A turn settles the machine only when it ends normally outside
         # PLAN.  An interrupted turn (cancelled, or stopped because the
         # user denied the calls) keeps the mode it ran in, and an open
         # plan outlives its turn — the next message continues planning.
         finished_normally = False
-        async for event in self._run_phase(
-            user_input,
-            config=config,
-            request_title=request_title,
-        ):
-            if isinstance(event, ConversationTitle):
-                self._apply_generated_title(
-                    event.title, title_baseline,
-                )
-                continue
-
-            # The plan's approval is an ordinary tool gate: the pause
-            # reaches the front-end as AgentPaused, and the answer
-            # comes back through AgentLoop.answer_tool_call().  A
-            # successful call means the user granted it, which is the
-            # signal to move the turn into execution.  A malformed
-            # plan never pauses and never succeeds.
-            if (
-                isinstance(event, ToolCallEnd)
-                and event.tool_name == PROPOSE_PLAN_NAME
+        try:
+            async for event in self._run_phase(
+                user_input,
+                config=config,
+                request_title=request_title,
             ):
-                self._finish_proposal(event)
-            elif (
-                isinstance(event, ToolCallEnd)
-                and event.tool_name == ENTER_PLAN_MODE_NAME
-            ):
-                self._enter_plan_mode(event)
+                if isinstance(event, ConversationTitle):
+                    self._apply_generated_title(
+                        event.title, title_baseline,
+                    )
+                    continue
 
-            if (
-                isinstance(event, AgentFinished)
-                and event.stopped
-                and self._sm.current_mode is AgentMode.PLAN
-            ):
-                # The loop reports the denied tool generically; in a
-                # plan turn that denial *is* the plan decision.
-                event = AgentFinished(
-                    reason="Plan rejected by user.",
-                    usage=event.usage,
-                    stopped=True,
-                )
+                # The plan's approval is an ordinary tool gate: the pause
+                # reaches the front-end as AgentPaused, and the answer
+                # comes back through AgentLoop.answer_tool_call().  A
+                # successful call means the user granted it, which is the
+                # signal to move the turn into execution.  A malformed
+                # plan never pauses and never succeeds.
+                if (
+                    isinstance(event, ToolCallEnd)
+                    and event.tool_name == PROPOSE_PLAN_NAME
+                ):
+                    self._finish_proposal(event)
+                elif (
+                    isinstance(event, ToolCallEnd)
+                    and event.tool_name == ENTER_PLAN_MODE_NAME
+                ):
+                    self._enter_plan_mode(event)
 
-            if isinstance(event, AgentFinished):
-                finished_normally = not event.stopped
-            elif isinstance(event, AgentCancelled):
-                finished_normally = False
+                if (
+                    isinstance(event, AgentFinished)
+                    and event.stopped
+                    and self._sm.current_mode is AgentMode.PLAN
+                ):
+                    # The loop reports the denied tool generically; in a
+                    # plan turn that denial *is* the plan decision.
+                    event = AgentFinished(
+                        reason="Plan rejected by user.",
+                        usage=event.usage,
+                        stopped=True,
+                    )
 
-            yield event
+                if isinstance(event, AgentFinished):
+                    finished_normally = not event.stopped
+                elif isinstance(event, AgentCancelled):
+                    finished_normally = False
 
-        if finished_normally and not self._sm.is_plan:
-            self._sm.mark_finished()
+                yield event
+
+            if finished_normally and not self._sm.is_plan:
+                self._sm.mark_finished()
+        finally:
+            # Between turns there is no live state: the executor's
+            # defense-in-depth check must not judge a direct call
+            # against the turn that just ended.
+            self._loop_state = None
 
     async def cancel_turn(self) -> list[ToolCallEnd]:
         """Record a cancelled turn, repair state, and persist it.
@@ -810,6 +813,7 @@ class SessionManager:
             max_iterations=self._settings.max_iterations,
             stream=stream,
             request_title=request_title,
+            state=self._loop_state,
         )
 
         usage: TokenUsage | None = None
@@ -868,7 +872,9 @@ class SessionManager:
             return
         if not self._sm.transition(AgentMode.PLAN):
             return
-        self._plan_entries += 1
+        if self._loop_state is not None:
+            self._loop_state.mode = MODE_PLAN
+            self._loop_state.plan_entries += 1
         self._pin_manual_for_plan()
 
     def _pin_manual_for_plan(self) -> None:
@@ -897,7 +903,8 @@ class SessionManager:
             return
         if not self._sm.transition(AgentMode.EXECUTING):
             return
-        self._todos_cleared_for_plan = False
+        if self._loop_state is not None:
+            self._loop_state.mode = MODE_EXECUTE
 
     def _finish_proposal(self, event: ToolCallEnd) -> None:
         """Switch to execution after an approved proposal.
@@ -912,39 +919,31 @@ class SessionManager:
         self._arm_execution()
 
     # ------------------------------------------------------------------
-    # Request reminders and the plan-switch warning
+    # Availability (defense in depth) and the turn-reset warning
     # ------------------------------------------------------------------
 
-    def _request_reminder(self) -> str | None:
-        """The live mode/todo reminder for the next LLM request.
+    def _unavailable_reason(self, tool_name: str) -> str | None:
+        """Availability for the executor's defense-in-depth check.
 
-        Request-only: the loop appends it to the last message of the
-        request it is about to send, never to the stored context.
+        The loop checks against the live turn state before the permission
+        gate; this closure is the same rule for a direct executor caller.
+        Outside a turn there is no state to judge against — and no calls
+        are made there — so it allows.
         """
-        if self._sm.is_plan:
-            return plan_mode_reminder(
-                cleared=self._todos_cleared_for_plan,
-            )
-        items = self._todo_state.items
-        return todo_reminder(items) if has_unfinished_todos(items) else None
+        state = self._loop_state
+        if state is None:
+            return None
+        return self._availability.unavailable_reason(tool_name, state)
 
     @property
-    def plan_todo_warning(self) -> bool:
-        """Whether a turn starting now would enter PLAN with open todos."""
-        return self.plan_todo_warning_for()
+    def todo_reset_warning(self) -> bool:
+        """Whether unfinished todos are waiting for the next turn to clear.
 
-    def plan_todo_warning_for(self, *, force_plan: bool = False) -> bool:
-        """Whether a turn starting now would enter PLAN with open todos.
-
-        *force_plan* covers the one-shot ``--plan`` flag, which is
-        resolved by ``begin_turn`` and never appears as ``plan_pending``.
-        The predicate is state-derived, so the warning survives a
-        reconnect and shows while ``/plan`` is pending.
+        Mode-independent: any message that starts a turn clears the list,
+        so the warning is the list's own unfinished state.  It is
+        state-derived, not a one-shot event, so it survives reconnects.
         """
-        in_plan = (
-            force_plan or self._sm.plan_pending or self._sm.is_plan
-        )
-        return in_plan and has_unfinished_todos(self._todo_state.items)
+        return has_unfinished_todos(self._todo_state.items)
 
     # ------------------------------------------------------------------
     # Conversation scope
@@ -960,7 +959,6 @@ class SessionManager:
         """
         self._sm.clear_plan_pending()
         self._sm.leave_plan()
-        self._todos_cleared_for_plan = False
 
     # ==================================================================
     # Conversation management
@@ -1258,8 +1256,7 @@ class SessionManager:
                 settings=self._settings,
                 context=self._ctx,
                 permission_manager=self._perm_mgr,
-                unavailable_reason=self._availability.unavailable_reason,
-                request_reminder=self._request_reminder,
+                availability=self._availability,
             )
         return self._agent_impl
 

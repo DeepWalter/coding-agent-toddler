@@ -13,6 +13,10 @@ Two kinds of rule live in this module:
 - **Dynamic** — ``enter_plan_mode`` additionally gets one entry per turn
   and is refused while the todo list has unfinished items.
 
+The rules read the turn's live :class:`~toddler.agent.loop_state.
+AgentLoopState`, so a ``enter_plan_mode`` earlier in the same assistant
+message is seen by the calls after it.
+
 The loop checks availability before the permission gate (so an
 unavailable ``propose_plan`` never opens an approval card), and the
 executor checks it again as defense in depth.
@@ -20,8 +24,7 @@ executor checks it again as defense in depth.
 
 from __future__ import annotations
 
-from collections.abc import Callable
-
+from toddler.agent.loop_state import AgentLoopState
 from toddler.tools.base import BaseTool
 from toddler.tools.plan import ENTER_PLAN_MODE_NAME, PROPOSE_PLAN_NAME
 from toddler.tools.registry import ToolRegistry
@@ -79,31 +82,15 @@ class ToolAvailabilityPolicy:
     registry:
         The session's tool registry.  Availability is read from each
         tool's ``available_modes`` declaration.
-    mode_hint:
-        Returns the current mode string — ``"execute"`` or ``"plan"``.
-        :meth:`AgentStateMachine.get_mode_hint` is the live source.
-    has_open_todos:
-        Whether the shared todo list has any pending or in-progress
-        item.  An empty or all-completed list answers ``False``.
-    plan_entries:
-        How many times this turn has entered plan mode successfully.
     """
 
-    def __init__(
-        self,
-        registry: ToolRegistry,
-        *,
-        mode_hint: Callable[[], str],
-        has_open_todos: Callable[[], bool],
-        plan_entries: Callable[[], int],
-    ) -> None:
+    def __init__(self, registry: ToolRegistry) -> None:
         self._registry = registry
-        self._mode_hint = mode_hint
-        self._has_open_todos = has_open_todos
-        self._plan_entries = plan_entries
 
-    def unavailable_reason(self, tool_name: str) -> str | None:
-        """Why *tool_name* may not be called now, or ``None`` if it may.
+    def unavailable_reason(
+        self, tool_name: str, state: AgentLoopState,
+    ) -> str | None:
+        """Why *tool_name* may not be called in *state*, or ``None`` if it may.
 
         An unknown name answers ``None``: the executor owns the "Unknown
         tool" path, and reporting it twice would replace that error with
@@ -113,16 +100,15 @@ class ToolAvailabilityPolicy:
         if tool is None:
             return None
 
-        mode = self._mode_hint()
-        if mode not in tool.available_modes:
-            return self._mode_refusal(tool, mode)
+        if state.mode not in tool.available_modes:
+            return self._mode_refusal(tool, state.mode)
 
         if tool_name == ENTER_PLAN_MODE_NAME:
             # The counter is checked first: once the cycle is spent, the
             # model must not be told to clear todos it need not clear.
-            if self._plan_entries() >= MAX_PLAN_ENTRIES_PER_TURN:
+            if state.plan_entries >= MAX_PLAN_ENTRIES_PER_TURN:
                 return _PLAN_CYCLE_SPENT
-            if self._has_open_todos():
+            if state.has_open_todos:
                 return _OPEN_TODOS
         return None
 

@@ -107,7 +107,7 @@ _ASK_USER_QUESTIONS = [
 # ---------------------------------------------------------------------------
 
 #: Separator the loop's request-only reminder is appended with
-#: (see :func:`toddler.agent.reminders.append_reminder`).
+#: (see :func:`toddler.context.reminders.append_reminder`).
 _REMINDER_SEPARATOR = "\n\n<system-reminder>"
 
 

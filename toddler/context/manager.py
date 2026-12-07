@@ -19,6 +19,7 @@ from pathlib import Path
 
 from toddler.config.models import TurnConfig
 from toddler.context.builder import SystemPromptBuilder
+from toddler.context.reminders import append_reminder
 from toddler.context.summarizer import ConversationCompactor
 from toddler.context.window import ContextWindowManager
 from toddler.llm import BaseLLMProvider, Message, MessageBlock, TokenUsage
@@ -435,14 +436,34 @@ class ContextManager:
         return self._messages
 
     async def get_messages(self) -> list[Message]:
-        """Return the message list, auto-compacting if needed.
+        """Return the live message buffer, auto-compacting if needed.
 
         Call this before each LLM API call to ensure the context fits
         within the model's window.  The returned list is the same mutable
-        object as :attr:`messages` — mutations affect the buffer.
+        object as :attr:`messages` — mutations affect the buffer.  For a
+        request-ready copy that may carry a reminder, use
+        :meth:`request_messages` instead.
         """
         await self._auto_compact()
         return self._messages
+
+    async def request_messages(
+        self, reminder: str | None = None,
+    ) -> list[Message]:
+        """Return a request-ready copy of the buffer.
+
+        Auto-compacts first, then decorates the last message with
+        *reminder* — the request-only ``<system-reminder>`` carrying the
+        live mode and todo list.  The buffer is never mutated: this is
+        the list to send, not the list to persist.
+
+        The reminder is passed in as text rather than read from any
+        agent state, so this layer stays mode- and todo-agnostic.  A
+        caller that wants no reminder — a specialized agent with its own
+        system prompt, say — omits it.
+        """
+        await self._auto_compact()
+        return append_reminder(self._messages, reminder)
 
     @property
     def has_compacted(self) -> bool:

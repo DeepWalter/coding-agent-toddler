@@ -12,6 +12,7 @@ import pytest
 
 from tests.mocks import text_response, tool_use_response
 from toddler.agent.events import AgentPaused
+from toddler.agent.loop_state import AgentLoopState
 from toddler.agent.tool_availability import (
     MAX_PLAN_ENTRIES_PER_TURN,
     ToolAvailabilityPolicy,
@@ -34,23 +35,30 @@ from toddler.tools.base import (
 from toddler.tools.executor import ToolExecutor
 from toddler.tools.plan import ENTER_PLAN_MODE_NAME, PROPOSE_PLAN_NAME
 from toddler.tools.prompts import PromptAnswer
-from toddler.tools.todo import TODO_TOOL_NAME
+from toddler.tools.todo import (
+    TODO_TOOL_NAME,
+    TodoItem,
+    TodoState,
+    TodoStatus,
+)
 
 
 def _registry():
     return create_default_registry()
 
 
-def _policy(
-    registry, *, mode: str = MODE_EXECUTE,
+def _state(
+    *, mode: str = MODE_EXECUTE,
     open_todos: bool = False, entries: int = 0,
-) -> ToolAvailabilityPolicy:
-    return ToolAvailabilityPolicy(
-        registry,
-        mode_hint=lambda: mode,
-        has_open_todos=lambda: open_todos,
-        plan_entries=lambda: entries,
-    )
+) -> AgentLoopState:
+    todos = TodoState()
+    if open_todos:
+        todos.replace((TodoItem("open", TodoStatus.PENDING),))
+    return AgentLoopState(mode=mode, todos=todos, plan_entries=entries)
+
+
+def _policy(registry) -> ToolAvailabilityPolicy:
+    return ToolAvailabilityPolicy(registry)
 
 
 # ---------------------------------------------------------------------------
@@ -103,7 +111,9 @@ def test_the_static_prompt_lists_match_the_catalog():
     "name", [tool.name for tool in _registry().list_all()],
 )
 def test_execute_allows_every_tool_except_propose_plan(name):
-    reason = _policy(_registry(), mode=MODE_EXECUTE).unavailable_reason(name)
+    reason = _policy(_registry()).unavailable_reason(
+        name, _state(mode=MODE_EXECUTE),
+    )
     if name == PROPOSE_PLAN_NAME:
         assert reason is not None
         assert "not available in EXECUTE mode" in reason
@@ -115,7 +125,9 @@ def test_execute_allows_every_tool_except_propose_plan(name):
     "name", [tool.name for tool in _registry().list_all()],
 )
 def test_plan_refuses_the_execute_only_tools(name):
-    reason = _policy(_registry(), mode=MODE_PLAN).unavailable_reason(name)
+    reason = _policy(_registry()).unavailable_reason(
+        name, _state(mode=MODE_PLAN),
+    )
     if name in {ENTER_PLAN_MODE_NAME, TODO_TOOL_NAME}:
         assert reason is not None
         assert "not available in PLAN mode" in reason
@@ -124,83 +136,80 @@ def test_plan_refuses_the_execute_only_tools(name):
 
 
 def test_an_unknown_tool_is_left_to_the_executor():
-    assert _policy(_registry()).unavailable_reason("no_such_tool") is None
+    assert _policy(_registry()).unavailable_reason(
+        "no_such_tool", _state(),
+    ) is None
 
 
 def test_enter_plan_mode_is_refused_while_todos_are_open():
-    reason = _policy(
-        _registry(), open_todos=True, entries=0,
-    ).unavailable_reason(ENTER_PLAN_MODE_NAME)
+    reason = _policy(_registry()).unavailable_reason(
+        ENTER_PLAN_MODE_NAME, _state(open_todos=True),
+    )
     assert reason is not None
     assert "unfinished items" in reason
     assert "todo_write([])" in reason
 
 
 def test_enter_plan_mode_allows_an_empty_or_completed_list():
-    # The "completed" case is the caller's predicate — open_todos is
-    # False for an all-completed list (see has_unfinished_todos).
-    reason = _policy(
-        _registry(), open_todos=False, entries=0,
-    ).unavailable_reason(ENTER_PLAN_MODE_NAME)
+    # The "completed" case is has_unfinished_todos's answer — an
+    # all-completed list is not open (see tests/test_tools_todo.py).
+    reason = _policy(_registry()).unavailable_reason(
+        ENTER_PLAN_MODE_NAME, _state(open_todos=False),
+    )
     assert reason is None
 
 
 def test_enter_plan_mode_is_capped_to_one_entry_per_turn():
-    reason = _policy(
-        _registry(), entries=MAX_PLAN_ENTRIES_PER_TURN,
-    ).unavailable_reason(ENTER_PLAN_MODE_NAME)
+    reason = _policy(_registry()).unavailable_reason(
+        ENTER_PLAN_MODE_NAME,
+        _state(entries=MAX_PLAN_ENTRIES_PER_TURN),
+    )
     assert reason is not None
     assert "already used its plan cycle" in reason
 
 
 def test_the_cap_is_checked_before_the_open_todos_rule():
     """A spent cycle must not send the model to clear todos needlessly."""
-    reason = _policy(
-        _registry(),
-        open_todos=True,
-        entries=MAX_PLAN_ENTRIES_PER_TURN,
-    ).unavailable_reason(ENTER_PLAN_MODE_NAME)
+    reason = _policy(_registry()).unavailable_reason(
+        ENTER_PLAN_MODE_NAME,
+        _state(open_todos=True, entries=MAX_PLAN_ENTRIES_PER_TURN),
+    )
     assert reason is not None
     assert "already used its plan cycle" in reason
     assert "unfinished items" not in reason
 
 
 def test_the_mode_rule_is_checked_before_the_dynamic_rules():
-    reason = _policy(
-        _registry(), mode=MODE_PLAN, open_todos=True, entries=1,
-    ).unavailable_reason(ENTER_PLAN_MODE_NAME)
+    reason = _policy(_registry()).unavailable_reason(
+        ENTER_PLAN_MODE_NAME,
+        _state(mode=MODE_PLAN, open_todos=True, entries=1),
+    )
     assert reason is not None
     assert "not available in PLAN mode" in reason
 
 
 def test_a_refused_entry_is_not_capped_because_it_never_ran():
-    """The policy reads the counter; only a successful entry increments it.
-    Here the counter stays at zero, so a retry with the todos cleared is
-    allowed."""
-    registry = _registry()
-    open_todos = [True]
-    policy = ToolAvailabilityPolicy(
-        registry,
-        mode_hint=lambda: MODE_EXECUTE,
-        has_open_todos=lambda: open_todos[0],
-        plan_entries=lambda: 0,
-    )
-    assert policy.unavailable_reason(ENTER_PLAN_MODE_NAME) is not None
-    open_todos[0] = False
-    assert policy.unavailable_reason(ENTER_PLAN_MODE_NAME) is None
+    """Only a successful entry increments the counter.  With the counter
+    still at zero, a retry after clearing the todos is allowed."""
+    policy = _policy(_registry())
+    assert policy.unavailable_reason(
+        ENTER_PLAN_MODE_NAME, _state(open_todos=True, entries=0),
+    ) is not None
+    assert policy.unavailable_reason(
+        ENTER_PLAN_MODE_NAME, _state(open_todos=False, entries=0),
+    ) is None
 
 
 def test_only_enter_plan_mode_is_capped():
-    policy = _policy(
-        _registry(), entries=MAX_PLAN_ENTRIES_PER_TURN,
-    )
-    assert policy.unavailable_reason(PROPOSE_PLAN_NAME) is not None  # mode
-    assert policy.unavailable_reason("read_file") is None
+    policy = _policy(_registry())
+    capped = _state(entries=MAX_PLAN_ENTRIES_PER_TURN)
+    assert policy.unavailable_reason(PROPOSE_PLAN_NAME, capped) is not None
+    assert policy.unavailable_reason("read_file", capped) is None
     # propose_plan stays available in PLAN after a denial.
-    plan_policy = _policy(
-        _registry(), mode=MODE_PLAN, entries=MAX_PLAN_ENTRIES_PER_TURN,
+    plan_state = _state(
+        mode=MODE_PLAN, entries=MAX_PLAN_ENTRIES_PER_TURN,
     )
-    assert plan_policy.unavailable_reason(PROPOSE_PLAN_NAME) is None
+    assert policy.unavailable_reason(PROPOSE_PLAN_NAME, plan_state) is None
 
 
 # ---------------------------------------------------------------------------

@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator
 from contextlib import aclosing
 from dataclasses import dataclass, field
 from enum import Enum
@@ -33,11 +33,12 @@ from toddler.agent.events import (
     ToolCallStart,
 )
 from toddler.agent.handler import create_handler
-from toddler.agent.reminders import append_reminder
+from toddler.agent.loop_state import AgentLoopState
 from toddler.agent.stop_conditions import StopConditionChecker
+from toddler.agent.tool_availability import ToolAvailabilityPolicy
 from toddler.config.models import TurnConfig
 from toddler.llm import Message, MessageBlock, TokenUsage
-from toddler.tools.base import ToolCall, ToolResult
+from toddler.tools.base import MODE_EXECUTE, ToolCall, ToolResult
 from toddler.tools.policy import (
     Decision,
     Permission,
@@ -235,15 +236,12 @@ class AgentLoop:
     context:
         :class:`ContextManager` that owns the message buffer, system prompt
         building, token tracking, compaction, and persistence coordination.
-    unavailable_reason:
-        Answers why a tool call may not run in the current mode, or
-        ``None`` when it may.  Checked before the permission gate, so an
-        unavailable ``propose_plan`` never opens an approval card.  The
-        default allows everything (tests and direct constructions).
-    request_reminder:
-        Builds the request-only ``<system-reminder>`` carrying the live
-        mode and todo list.  Called once per LLM request, after the
-        context has (possibly) compacted and before the request is sent.
+    availability:
+        The mode/todo rules the static prompt cannot carry without going
+        stale.  Checked before the permission gate, so an unavailable
+        ``propose_plan`` never opens an approval card.  Defaults to a
+        policy over *tool_registry* alone (tests and direct
+        constructions).
     """
 
     def __init__(
@@ -255,8 +253,7 @@ class AgentLoop:
         *,
         context: ContextManager,
         permission_manager: PermissionManager,
-        unavailable_reason: Callable[[str], str | None] | None = None,
-        request_reminder: Callable[[], str | None] | None = None,
+        availability: ToolAvailabilityPolicy | None = None,
     ) -> None:
         self._llm = llm_provider
         self._registry = tool_registry
@@ -264,12 +261,10 @@ class AgentLoop:
         self._settings = settings
 
         # Dynamic availability — the mode/todo rules the static prompt
-        # cannot carry without going stale.  ``None`` allows everything.
-        self._unavailable_reason = unavailable_reason
-
-        # Live mode/todo state for the next request, appended to its last
-        # message only.
-        self._request_reminder = request_reminder
+        # cannot carry without going stale.
+        self._availability = availability or ToolAvailabilityPolicy(
+            tool_registry,
+        )
 
         # Single context object — handles prompt building, window tracking,
         # compaction, and persistence.
@@ -298,6 +293,7 @@ class AgentLoop:
         token_budget: int | None = None,
         stream: bool = False,
         request_title: bool = False,
+        state: AgentLoopState | None = None,
     ) -> AsyncIterator[AgentEvent]:
         """Run the agent loop for a single user request.
 
@@ -322,7 +318,15 @@ class AgentLoop:
             answer.  Kept on across this run's requests until one arrives:
             a tool-call round carries no title, so the answer round after
             it must ask again.  Once received, later requests omit it.
+        state:
+            The turn's live mode, todos, and plan-entry count.  The
+            session creates it and writes the mode at transitions; the
+            loop only reads it — for availability (per call) and for the
+            request reminder (per request).  A direct caller without a
+            session gets a fresh EXECUTE state.
         """
+        state = state or AgentLoopState(mode=MODE_EXECUTE)
+
         # --- build/append to the message list via the context ---
         # The system prompt is static; the live mode and todo state reach
         # the model as a request-only tail reminder (below), not through
@@ -359,15 +363,13 @@ class AgentLoop:
             # schemas serialize to the same bytes on every request — the
             # stability is what keeps the provider's prefix cache warm.
             tools = self._registry.to_api_schemas()
-            messages = await self._ctx.get_messages()
 
-            # The live mode and todo list ride the last message of this
-            # request only.  A new list is built, so the context buffer
-            # (and everything persisted from it) never holds a reminder.
-            reminder = (
-                self._request_reminder() if self._request_reminder else None
+            # The context builds the request envelope: it compacts first,
+            # then appends the live mode/todo reminder to a copy of the
+            # last message.  The buffer itself never holds a reminder.
+            request_messages = await self._ctx.request_messages(
+                state.request_reminder(),
             )
-            request_messages = append_reminder(messages, reminder)
             logger.debug(
                 f"Iteration {stop_checker.iteration} — "
                 f"calling LLM with {len(request_messages)} messages "
@@ -453,7 +455,7 @@ class AgentLoop:
                 # async-generator finalizer gets around to it.
                 try:
                     async with aclosing(self._execute_tool_calls(
-                        tool_calls, tool_result_blocks, batch,
+                        tool_calls, tool_result_blocks, batch, state,
                     )) as executions:
                         async for event in executions:
                             yield event
@@ -599,18 +601,24 @@ class AgentLoop:
         self, tool_calls: list[ToolCall],
         tool_result_blocks: list[MessageBlock],
         batch: _BatchOutcome,
+        state: AgentLoopState,
     ) -> AsyncIterator[AgentEvent]:
         """Execute *tool_calls* with permission gating, yielding events.
 
         Yields :class:`ToolCallStart` (input already complete — the call
         left the provider phase whole), :class:`AgentPaused` (an
         approve/deny card or an ask-user prompt), and :class:`ToolCallEnd`
-        for each call.  A call the availability policy refuses is answered
-        with a failed result before the permission gate, so it never
-        pauses.  Appends a :class:`MessageBlock` to *tool_result_blocks*
-        for each completed call — the caller then feeds them back to the
-        LLM — and records each call's effect on *batch* for the caller's
-        stop decision.
+        for each call.  A call the availability policy refuses in *state*
+        is answered with a failed result before the permission gate, so
+        it never pauses.  Appends a :class:`MessageBlock` to
+        *tool_result_blocks* for each completed call — the caller then
+        feeds them back to the LLM — and records each call's effect on
+        *batch* for the caller's stop decision.
+
+        Availability is evaluated per call against the live *state*: an
+        ``enter_plan_mode`` that succeeded earlier in this batch has
+        already flipped the mode by the time the calls behind it are
+        checked.
 
         A cancelled pause ends the run of calls: the remaining calls are
         not asked about or executed, but each still gets a
@@ -633,10 +641,8 @@ class AgentLoop:
             # refused outright, so it can never grow an approval card the
             # user would be asked to decide.  The refusal is an ordinary
             # failed result — the model reads it and changes course.
-            reason = (
-                self._unavailable_reason(call.tool_name)
-                if self._unavailable_reason is not None
-                else None
+            reason = self._availability.unavailable_reason(
+                call.tool_name, state,
             )
             result: ToolResult
             effect: _CallEffect

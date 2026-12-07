@@ -1035,11 +1035,11 @@ class TestSessionManagerPlanWorkflow:
         assert "</system-reminder>" not in _request_text(second_request)
 
     # ------------------------------------------------------------------
-    # PLAN with unfinished todos: warning + clear
+    # Turn-scoped todos: reset, warning
     # ------------------------------------------------------------------
 
     @pytest.mark.asyncio
-    async def test_plan_turn_clears_unfinished_todos_and_says_so(
+    async def test_a_new_turn_starts_with_no_todos(
         self, session_mgr, llm,
     ):
         llm._sequence = [
@@ -1049,24 +1049,25 @@ class TestSessionManagerPlanWorkflow:
                 tool_id="todo-1",
             ),
             text_response("Noted."),
-            _proposal(),
+            text_response("New task."),
         ]
         await self._collect(session_mgr.process_turn("track this"))
         assert [item.content for item in session_mgr.todos] == ["Keep me"]
 
-        gen = session_mgr.process_turn("plan it", force_plan=True)
-        events, paused = await self._until_paused(gen)
-        assert paused is not None
+        # The next turn — EXECUTE here — starts from an empty list.  The
+        # previous turn's list was a display-only snapshot.
+        events = await self._collect(session_mgr.process_turn("new task"))
         updates = [e for e in events if isinstance(e, TodoUpdate)]
         assert len(updates) == 1
         assert updates[0].items == ()
         assert session_mgr.todos == ()
 
+        # The first request of the turn carries no todo reminder.
         first_request = llm.messages_history[2][-1]
-        assert "cleared for planning" in _request_text(first_request)
+        assert "</system-reminder>" not in _request_text(first_request)
 
     @pytest.mark.asyncio
-    async def test_a_sticky_plan_clears_on_its_first_input(
+    async def test_a_sticky_plan_turn_also_starts_empty(
         self, session_mgr, llm,
     ):
         session_mgr._todo_state.replace(
@@ -1082,32 +1083,32 @@ class TestSessionManagerPlanWorkflow:
         assert session_mgr.todos == ()
 
     @pytest.mark.asyncio
-    async def test_plan_todo_warning_truth_table(self, session_mgr):
-        assert session_mgr.plan_todo_warning is False
+    async def test_todo_reset_warning_truth_table(self, session_mgr):
+        # The warning is mode-independent: any next message starts a new
+        # turn, and every turn starts with an empty list.
+        assert session_mgr.todo_reset_warning is False
 
         session_mgr.state_machine.flag_plan_pending()
-        assert session_mgr.plan_todo_warning is False
-        assert session_mgr.plan_todo_warning_for(force_plan=True) is False
+        assert session_mgr.todo_reset_warning is False
 
         session_mgr._todo_state.replace(
             (TodoItem("a", TodoStatus.PENDING),),
         )
-        assert session_mgr.plan_todo_warning is True
-        assert session_mgr.plan_todo_warning_for(force_plan=True) is True
+        assert session_mgr.todo_reset_warning is True
+
+        # Still true while a plan is armed and while one is open.
+        session_mgr.state_machine.begin_turn(force_plan=True)
+        assert session_mgr.todo_reset_warning is True
 
         session_mgr._todo_state.replace(
             (TodoItem("a", TodoStatus.COMPLETED),),
         )
-        assert session_mgr.plan_todo_warning is False
+        assert session_mgr.todo_reset_warning is False
 
-        # An open plan with unfinished items warns too.
         session_mgr._todo_state.replace(
             (TodoItem("a", TodoStatus.IN_PROGRESS),),
         )
-        session_mgr.state_machine.clear_plan_pending()
-        assert session_mgr.plan_todo_warning is False
-        session_mgr.state_machine.begin_turn(force_plan=True)
-        assert session_mgr.plan_todo_warning is True
+        assert session_mgr.todo_reset_warning is True
 
     @pytest.mark.asyncio
     async def test_slash_commands_do_not_clear_todos(
