@@ -14,13 +14,13 @@ from toddler.agent.events import (
     TodoUpdate,
     ToolCallEnd,
 )
-from toddler.agent.state_machine import (
-    AgentMode,
-    AgentStateMachine,
-)
 from toddler.cli.renderer import ConfirmResult
 from toddler.llm import LLMResponse, Message, MessageBlock, TokenUsage
 from toddler.llm.base import BaseLLMProvider
+from toddler.session.state_machine import (
+    AgentMode,
+    AgentStateMachine,
+)
 from toddler.tools.plan import Plan
 from toddler.tools.policy import Decision, FileScope, Permission, PermissionMode
 from toddler.tools.prompts import PromptAnswer

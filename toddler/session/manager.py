@@ -22,7 +22,6 @@ from toddler.agent.events import (
 )
 from toddler.agent.loop import AgentLoop
 from toddler.agent.reminders import plan_mode_reminder, todo_reminder
-from toddler.agent.state_machine import AgentMode, AgentStateMachine
 from toddler.agent.tool_availability import ToolAvailabilityPolicy
 from toddler.checkpoint import create_checkpoint_callback
 from toddler.checkpoint.manager import CheckpointManager
@@ -41,6 +40,7 @@ from toddler.context.manager import (
 from toddler.llm import BaseLLMProvider, Message, TokenUsage
 from toddler.session.lock import SessionLock, SessionLockManager
 from toddler.session.models import MAX_TITLE_LENGTH, Conversation, Session
+from toddler.session.state_machine import AgentMode, AgentStateMachine
 from toddler.session.storage import StorageManager
 from toddler.tools import create_default_registry
 from toddler.tools.base import ToolResult

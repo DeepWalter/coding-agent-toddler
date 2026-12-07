@@ -24,11 +24,11 @@ from tests.mocks import (
     text_response,
     tool_use_response,
 )
-from toddler.agent.state_machine import AgentMode
 from toddler.cli.commands import CommandResult
 from toddler.config.settings import Settings
 from toddler.llm import LLMResponse, Message, MessageBlock, TokenUsage
 from toddler.session.models import MAX_TITLE_LENGTH
+from toddler.session.state_machine import AgentMode
 from toddler.tools.plan import Plan
 from toddler.web.app import create_app
 

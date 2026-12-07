@@ -1,4 +1,4 @@
-"""Agent loop, state machine, stop conditions, and event types."""
+"""Agent loop, stop conditions, and event types."""
 
 from toddler.agent.events import (
     AgentCancelled,

@@ -33,9 +33,9 @@ from toddler.agent.events import (
     FatalAgentError,
     ToolCallEnd,
 )
-from toddler.agent.state_machine import AgentStateMachine
 from toddler.config.models import context_length_for
 from toddler.session import SessionManager
+from toddler.session.state_machine import AgentStateMachine
 from toddler.web.events import serialize_event
 
 __all__ = [
