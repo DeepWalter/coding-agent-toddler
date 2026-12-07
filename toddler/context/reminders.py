@@ -7,10 +7,13 @@ in, which todos are open — rides a ``<system-reminder>`` appended to the
 last message of each request instead, and is never written to the
 context buffer.
 
-This module owns the mechanics: the tags and :func:`append_reminder`.
-The reminder *text* is built by whoever owns the state (see
-:mod:`toddler.agent.reminders`), so the context layer stays free of
-agent and tools imports.
+This module owns both halves: the tags and :func:`append_reminder`, and
+the text builders for the live mode and todo list.  It stays free of a
+runtime ``toddler.tools`` import — importing any tool module runs the
+tools package ``__init__``, which registers the whole catalog at import
+time.  The item shape is only needed for annotations and the status
+markers, so :class:`~toddler.tools.todo.TodoItem` is imported under
+``TYPE_CHECKING`` and the markers are keyed by the status value.
 """
 
 from __future__ import annotations
@@ -18,13 +21,19 @@ from __future__ import annotations
 import logging
 from collections.abc import Sequence
 from dataclasses import replace
+from typing import TYPE_CHECKING
 
 from toddler.llm import Message, MessageBlock
+
+if TYPE_CHECKING:
+    from toddler.tools.todo import TodoItem
 
 __all__ = [
     "REMINDER_CLOSE",
     "REMINDER_OPEN",
     "append_reminder",
+    "plan_mode_reminder",
+    "todo_reminder",
 ]
 
 logger = logging.getLogger(__name__)
@@ -33,6 +42,48 @@ logger = logging.getLogger(__name__)
 #: prompt that the latest one is authoritative.
 REMINDER_OPEN = "<system-reminder>"
 REMINDER_CLOSE = "</system-reminder>"
+
+#: One prefix per todo status, keyed by the status *value*.  Plain string
+#: keys keep this module from importing the tools package at runtime;
+#: ``TodoStatus`` is a ``StrEnum``, so a live item's ``status`` reads as
+#: its value here.
+_STATUS_MARKERS: dict[str, str] = {
+    "completed": "[x]",
+    "in_progress": "[>]",
+    "pending": "[ ]",
+}
+
+
+def plan_mode_reminder() -> str:
+    """The reminder appended while the turn is in PLAN mode."""
+    return "\n".join([
+        REMINDER_OPEN,
+        "Current mode: PLAN — research only. Do not modify files or run "
+        "mutating",
+        "commands. Use read/search tools; when you have enough context, call",
+        "propose_plan with the complete plan. enter_plan_mode and todo_write "
+        "are",
+        "unavailable in PLAN.",
+        REMINDER_CLOSE,
+    ])
+
+
+def todo_reminder(items: Sequence[TodoItem]) -> str:
+    """The reminder appended while an EXECUTE turn has unfinished todos."""
+    lines = [
+        REMINDER_OPEN,
+        "Current mode: EXECUTE. Todo list:",
+    ]
+    lines.extend(
+        f"- {_STATUS_MARKERS[str(item.status)]} {item.content}"
+        for item in items
+    )
+    lines.append(
+        "Keep it current with todo_write; mark an item completed as soon as "
+        "it is done."
+    )
+    lines.append(REMINDER_CLOSE)
+    return "\n".join(lines)
 
 
 def append_reminder(

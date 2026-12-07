@@ -242,7 +242,7 @@ class ContextManager:
         byte-identical: there is no mode parameter, and the session never
         asks for a rebuild between turns.  The live mode and todo list
         reach the model as a request-only reminder on the last message
-        (see :mod:`toddler.agent.reminders`), which leaves the cached
+        (see :mod:`toddler.context.reminders`), which leaves the cached
         prefix untouched.
 
         On the first turn (empty buffer): builds the system prompt (with

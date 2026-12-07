@@ -282,27 +282,27 @@ class ToolAvailabilityPolicy:
 
 ## 4. Request-only tail reminders
 
-### Reminder modules
+### `toddler/context/reminders.py`
 
-The follow-up refactor split the original module in two:
+The follow-up refactor moved the whole module into the context layer: the
+tags, the mechanics, and the text builders are all request decoration.
 
-- `toddler/context/reminders.py` — the tags and the mechanics:
-  ```python
-  REMINDER_OPEN = "<system-reminder>"
-  REMINDER_CLOSE = "</system-reminder>"
+```python
+REMINDER_OPEN = "<system-reminder>"
+REMINDER_CLOSE = "</system-reminder>"
 
-  def append_reminder(messages: Sequence[Message], reminder: str | None) -> list[Message]: ...
-  ```
-  It imports only `toddler.llm`, so the context layer stays free of agent
-  and tools imports.
-- `toddler/agent/reminders.py` — the text builders:
-  ```python
-  def plan_mode_reminder() -> str: ...
-  def todo_reminder(items: Sequence[TodoItem]) -> str: ...
-  ```
-  They import `toddler.tools.todo`, which is why they cannot live in
-  `context/`: importing the tools package from there would register the
-  whole catalog at import time.
+def plan_mode_reminder() -> str: ...
+def todo_reminder(items: Sequence[TodoItem]) -> str: ...
+def append_reminder(messages: Sequence[Message], reminder: str | None) -> list[Message]: ...
+```
+
+The module must not import `toddler.tools` at runtime: importing any tool
+module runs the tools package `__init__`, which registers the whole catalog
+at import time.  `TodoItem` is therefore a `TYPE_CHECKING` annotation only,
+and the status markers are keyed by the status value (`"pending"`,
+`"in_progress"`, `"completed"`) rather than by `TodoStatus` — a `StrEnum`
+member reads as its value.  A subprocess test pins the invariant.
+
 - Plan reminder text (there is no `cleared` line any more — todos are
   turn-scoped, so a plan turn always starts empty):
   ```text
@@ -323,7 +323,7 @@ The follow-up refactor split the original module in two:
   Keep it current with todo_write; mark an item completed as soon as it is done.
   </system-reminder>
   ```
-  Reuse `TodoItem`/`TodoStatus` from `toddler/tools/todo.py`.
+  `TodoItem` comes from `toddler/tools/todo.py` under `TYPE_CHECKING`.
 - `append_reminder` must:
   - return a new list and never mutate the context buffer;
   - `role == "tool"`: pick the last `tool_result` block, rebuild it with

@@ -7,7 +7,7 @@ DeepSeek caches input prefixes from token 0, so a prompt rebuilt per mode
 would invalidate the whole conversation cache on every plan entry and
 approval.  The live mode and todo list reach the model as a
 ``<system-reminder>`` appended to the last message of each request instead
-(see :mod:`toddler.agent.reminders`).
+(see :mod:`toddler.context.reminders`).
 
 The builder caches expensive operations (filesystem walk, memory load) so
 they are computed once and reused across turns.

@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from toddler.agent.reminders import plan_mode_reminder, todo_reminder
+from toddler.context.reminders import plan_mode_reminder, todo_reminder
 from toddler.tools.base import MODE_PLAN
 from toddler.tools.todo import TodoState, has_unfinished_todos
 
