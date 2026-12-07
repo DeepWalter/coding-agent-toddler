@@ -21,9 +21,9 @@ const props = defineProps<{
   mode: Mode
   gatingEditable: boolean
   inPlan: boolean
-  /** True while the next message starts PLAN with unfinished todos — the
-   *  input bar warns that sending it clears the list. */
-  planTodoWarning: boolean
+  /** True while unfinished todos wait at the prompt — the next message
+   *  starts a turn, and every turn starts with an empty list. */
+  todoResetWarning: boolean
   model: string
   modelSlot: string
   effort: string | null
@@ -100,7 +100,7 @@ onBeforeUnmount(() => dockObserver?.disconnect())
       :mode="mode"
       :gating-editable="gatingEditable"
       :in-plan="inPlan"
-      :plan-todo-warning="planTodoWarning"
+      :todo-reset-warning="todoResetWarning"
       :model="model"
       :model-slot="modelSlot"
       :effort="effort"

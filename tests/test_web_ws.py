@@ -231,6 +231,41 @@ class TestTurnStream:
                     {"content": "Keep me", "status": "pending"},
                 ]
 
+    def test_a_new_turn_broadcasts_the_empty_todo_list(self, tmp_path):
+        """The idle list is a display-only snapshot: the next turn starts
+        empty and every client is told, so the panel clears."""
+        llm = make_mock_llm(
+            tool_use_response(
+                "todo_write",
+                {"todos": [{"content": "Keep me", "status": "pending"}]},
+                tool_id="todo-1",
+            ),
+            text_response("Working."),
+            text_response("Next."),
+        )
+        app = _app(tmp_path, llm)
+        with TestClient(app) as client:
+            with client.websocket_connect("/ws") as ws:
+                ws.receive_json()  # hello
+                ws.send_json({"cmd": "turn", "input": "track it"})
+                while True:
+                    frame = ws.receive_json()
+                    if frame["type"] == "state" and frame["busy"] is False:
+                        break
+
+                ws.send_json({"cmd": "turn", "input": "next"})
+                empty = _wait_for(ws, "todo_update")
+                assert empty["todos"] == []
+                while True:
+                    frame = ws.receive_json()
+                    if frame["type"] == "state" and frame["busy"] is False:
+                        break
+
+            # A reconnect after the reset sees the cleared snapshot.
+            with client.websocket_connect("/ws") as ws:
+                hello = ws.receive_json()
+                assert hello["todos"] == []
+
     def test_hello_replays_tool_card_after_turn(self, tmp_path):
         out = tmp_path / "out.txt"
         llm = make_mock_llm(

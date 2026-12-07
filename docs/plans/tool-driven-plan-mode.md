@@ -1,5 +1,17 @@
 # Tool-Driven Plan Mode
 
+> **Revision 4 — turn-scoped state.** The follow-up refactor
+> (`docs/plans/agent-loop-state.md`) moved `AgentStateMachine` to
+> `toddler/session/state_machine.py`, where its cross-turn lifetime belongs,
+> and introduced a per-turn `AgentLoopState` (mode, todos, `plan_entries`)
+> that the loop reads and the session writes at its two transitions.  Todos
+> are turn-scoped: every turn starts with an empty list and emits one empty
+> `TodoUpdate`, and the input-dock warning is the mode-independent
+> `todo_reset_warning`.  The per-turn plan-entry counter lives in
+> `AgentLoopState.plan_entries`; the machine keeps only the cross-turn mode
+> and `plan_pending`.  The request reminder is built by the state and
+> appended by `ContextManager.request_messages()`.
+
 > **Revision 3 — static prefix.** The context-caching refactor
 > (`docs/plans/static-prefix-caching.md`) removed the prompt rebuild and the
 > registry swap described below. The system prompt and the 15-tool registry

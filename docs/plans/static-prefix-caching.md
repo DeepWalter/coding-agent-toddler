@@ -125,10 +125,13 @@ sensitive calls may ask for approval.
   before its first turn), refresh it with `build(...)` first; otherwise do
   not replace it.
 
-### `toddler/agent/state_machine.py`
+### `toddler/session/state_machine.py`
 - Delete dead `get_system_prompt_extension()`.
 - Keep `get_mode_hint()` (returns `"execute"`/`"plan"`); update its docstring
   to say the availability policy consumes it.
+- The module moved here from `toddler/agent/` in the follow-up refactor
+  (`docs/plans/agent-loop-state.md`): it is cross-turn state, like the
+  session manager that owns it.
 
 ### `toddler/session/manager.py`
 - Remove the three `self._ctx.set_mode(self._sm.get_mode_hint())` calls.
@@ -262,45 +265,52 @@ class ToolAvailabilityPolicy:
 - Update the class docstring: it now enforces availability, not permissions.
 
 ### `toddler/session/manager.py`
-- Add `self._plan_entries = 0` and `self._todos_cleared_for_plan = False`
-  in `__init__`; reset the flag in `_arm_execution` and `_leave_plan_mode`.
-- Build `ToolAvailabilityPolicy(registry, mode_hint=self._sm.get_mode_hint,
-  has_open_todos=lambda: has_unfinished_todos(self._todo_state.items),
-  plan_entries=lambda: self._plan_entries)` (helper from section 4); pass
-  `policy.unavailable_reason` to `ToolExecutor` and `AgentLoop`.
-- `process_turn`: after `begin_turn`, set
-  `self._plan_entries = int(self._sm.is_plan)` (a turn that starts planning
-  has spent its cycle); if PLAN, only
+- Build `ToolAvailabilityPolicy(self._registry)`; pass it to `AgentLoop` and
+  wire the executor's defense-in-depth hook to the current turn state.
+- `process_turn`: after `begin_turn`, reset the todo list (turn-scoped, see
+  the follow-up design) and create the turn's `AgentLoopState` with the
+  starting mode, the shared todo list, and `plan_entries =
+  int(self._sm.is_plan)`; if PLAN, only
   `self.set_permission_mode(PermissionMode.MANUAL)` (rename
   `_arm_plan_phase` → `_pin_manual_for_plan`).
-- `_enter_plan_mode`: on a successful transition, increment
-  `self._plan_entries`; pin MANUAL; no prompt or registry work.
-- `_arm_execution`: transition only.
+- `_enter_plan_mode`: on a successful transition, set the turn state's mode
+  to PLAN and increment its `plan_entries`; pin MANUAL; no prompt or registry
+  work.
+- `_arm_execution`: transition and set the turn state's mode to EXECUTE.
 - `_finish_proposal`: call `_arm_execution()` only.
-- `agent` property passes `unavailable_reason` and `request_reminder`.
+- `agent` property passes the availability policy.
 
 ## 4. Request-only tail reminders
 
-### New `toddler/agent/reminders.py`
-- Constants and formatters:
+### Reminder modules
+
+The follow-up refactor split the original module in two:
+
+- `toddler/context/reminders.py` — the tags and the mechanics:
   ```python
   REMINDER_OPEN = "<system-reminder>"
   REMINDER_CLOSE = "</system-reminder>"
 
-  def plan_mode_reminder(*, cleared: bool = False) -> str: ...
-  def todo_reminder(items: Sequence[TodoItem]) -> str: ...
   def append_reminder(messages: Sequence[Message], reminder: str | None) -> list[Message]: ...
   ```
-- Plan reminder text (append the `cleared` line only when a list was just
-  cleared on the way into PLAN):
+  It imports only `toddler.llm`, so the context layer stays free of agent
+  and tools imports.
+- `toddler/agent/reminders.py` — the text builders:
+  ```python
+  def plan_mode_reminder() -> str: ...
+  def todo_reminder(items: Sequence[TodoItem]) -> str: ...
+  ```
+  They import `toddler.tools.todo`, which is why they cannot live in
+  `context/`: importing the tools package from there would register the
+  whole catalog at import time.
+- Plan reminder text (there is no `cleared` line any more — todos are
+  turn-scoped, so a plan turn always starts empty):
   ```text
   <system-reminder>
   Current mode: PLAN — research only. Do not modify files or run mutating
   commands. Use read/search tools; when you have enough context, call
   propose_plan with the complete plan. enter_plan_mode and todo_write are
   unavailable in PLAN.
-  The previous todo list was cleared for planning; create a new one after
-  the plan is approved.
   </system-reminder>
   ```
 - Todo reminder text (one line per item, status marker + content):
@@ -332,13 +342,16 @@ class ToolAvailabilityPolicy:
   - append, never prepend — prefix markers stay at the start.
 
 ### `toddler/agent/loop.py`
-- In each iteration after `messages = await self._ctx.get_messages()`:
+- Each request asks the context for the envelope:
   ```python
-  reminder = self._request_reminder() if self._request_reminder else None
-  request_messages = append_reminder(messages, reminder)
+  request_messages = await self._ctx.request_messages(
+      state.request_reminder(),
+  )
   ```
-  Pass `request_messages` to `_call_llm`; leave `ctx.messages` untouched, so
-  reminders never reach `new_messages`/SQLite/transcripts.
+  `ContextManager.request_messages()` auto-compacts, then appends the
+  reminder to a copy of the last message and returns it.  `get_messages()`
+  stays the raw live buffer.  The decorated list never reaches
+  `new_messages`/SQLite/transcripts.
 
 ### `toddler/session/manager.py`
 - Add a shared predicate in `toddler/tools/todo.py`:
@@ -346,24 +359,20 @@ class ToolAvailabilityPolicy:
   def has_unfinished_todos(items: Sequence[TodoItem]) -> bool:
       return any(i.status != TodoStatus.COMPLETED for i in items)
   ```
-  The availability policy, the todo reminder, and the plan warning all use it.
-- Add:
-  ```python
-  def _request_reminder(self) -> str | None:
-      if self._sm.is_plan:
-          return plan_mode_reminder(cleared=self._todos_cleared_for_plan)
-      items = self._todo_state.items
-      return todo_reminder(items) if has_unfinished_todos(items) else None
-  ```
-- Pass it into `AgentLoop` via the `agent` property.
+  The availability policy, the todo reminder, and the reset warning all use
+  it.
+- The reminder text is a method on the turn's `AgentLoopState` (see
+  `docs/plans/agent-loop-state.md`): PLAN always returns the plan reminder;
+  EXECUTE returns the todo reminder only while an item is unfinished.
 
 ### Why the last message
 Attaching to whatever ends the request — user input at turn start, last tool
 result afterwards — means every LLM call carries live mode/todo state. This
-matters for a sticky plan resumed by a new user message and for an execute
-turn whose todo list survived from the previous turn; tool-results-only would
-leave both blind on their first call. The reminder stays request-local, so
-nothing accumulates in history or storage.
+matters for a sticky plan resumed by a new user message, and for a todo
+reminder after a mid-turn `todo_write`; tool-results-only would leave the
+first call of a turn blind.  The reminder stays request-local, so nothing
+accumulates in history or storage.  Todos are turn-scoped, so the first
+request of an EXECUTE turn never carries the previous turn's list.
 
 ### Dummy provider compatibility
 `toddler/llm/_async_openai.py` dispatches user inputs by exact equality
@@ -415,56 +424,46 @@ unless an open plan must survive, in which case persist it explicitly rather
 than infer it. Reconstruction happens before the first request and has no
 cache impact.
 
-### PLAN with unfinished todos (warning + clear)
+### Turn-scoped todos (reset + warning)
 
-`enter_plan_mode` refuses model-initiated entry while todos are unfinished,
-but the user can switch modes directly (`/plan`, `--plan`, the web mode
-picker). That path gets its own guard:
+The follow-up refactor made todos belong to one turn.  `todo_write` stays a
+live progress record within a turn; across turns, the list is only a
+display snapshot.
 
-- **Predicate**: `SessionManager.plan_todo_warning` is true when
-  `(self._sm.plan_pending or self._sm.is_plan)` and
-  `has_unfinished_todos(self._todo_state.items)`. It is state-derived, not a
-  one-shot event, so it survives reconnects and is visible while `/plan` is
-  pending but the turn has not started. `plan_todo_warning_for(force_plan=...)`
-  is the same predicate with the one-shot `--plan` flag folded in.
-- **Warning surfaces**:
-  - CLI: print a warning line above the prompt in the REPL loop
-    (`cli/app.py` / `cli/input_handler.py`); a one-shot prints a notice
-    instead.
-  - Web: a banner above the input in `ConsoleDockInputBar.vue` (plumbed from
-    `ConsoleDock.vue`), driven by `inPlan` and the console store's todo list.
-    `session_info` already carries `mode_label`; `hello` and `todo_update`
-    carry the todos, so no new wire field is required.
-  - Text: "Plan mode has unfinished todos. Your next message will clear the
-    list; switch to manual/auto to keep it."
-- **Clear**: centralize in `SessionManager.process_turn`, after `begin_turn`
-  resolves the turn to PLAN and before `_run_phase`:
+- **Reset**: every `SessionManager.process_turn` starts by clearing the
+  previous turn's list (if any), after `begin_turn` and before `_run_phase`:
   ```python
-  if self._sm.is_plan and has_unfinished_todos(self._todo_state.items):
-      self._todo_state.reset()
-      self._todos_cleared_for_plan = True
+  had_todos = bool(self._todo_state.items)
+  self._todo_state.reset()
+  if had_todos:
       yield TodoUpdate(items=())
   ```
   `TodoState.reset()` clears `_last_emitted` too, so `take_update()` would
   report no change; the explicit `TodoUpdate(items=())` is what removes the
-  panel.
+  panel.  The reset runs for every turn, not just PLAN.
 - **What clears**: only a real user message that starts a turn. Slash
   commands (`/mode`, `/compact`, `/quit`), mode toggles, reconnects, and
-  empty input never reach the clear. `--plan` and a sticky PLAN resume do,
-  so they clear on their first input.
-- **All-completed / empty lists**: no warning, no clear, and no todo
-  reminder. The list stays until the model clears it in EXECUTE.
+  empty input never reach the reset.
+- **Warning**: `SessionManager.todo_reset_warning` is true whenever the list
+  has an unfinished item — independent of mode.  It is state-derived, not a
+  one-shot event, so it survives reconnects.
+  - CLI: printed above the REPL prompt; a one-shot prints a notice.
+  - Web: a banner above the input in `ConsoleDockInputBar.vue` (plumbed from
+    `ConsoleDock.vue`), driven by the console store's todo list while idle.
+    `hello` and `todo_update` carry the todos, so no new wire field is
+    required.
+  - Text: "Unfinished todos will be cleared when your next message starts a
+    turn."
+- **All-completed / empty lists**: no warning, but a non-empty list is still
+  cleared (and the empty frame emitted) at the next turn start.  No todo
+  reminder is ever sent for an all-completed list.
 - **Model-initiated entry**: `enter_plan_mode` is refused while todos are
-  unfinished; the model may clear with `todo_write([])` and retry. A refused
-  entry does not increment `_plan_entries`.
+  unfinished; the model may clear with `todo_write([])` and retry.  A refused
+  entry does not increment the turn state's `plan_entries`.
 - **Mid-turn switches**: the web blocks PLAN while busy; make the CLI match.
-  The warning/clear path assumes an idle switch.
-- **Stale transcript**: after the clear, the transcript still contains the
-  old `todo_write` calls. `_todos_cleared_for_plan` makes the plan reminder
-  say the list was cleared; reset the flag when leaving PLAN or on approval.
 - **Persistence**: mode and todos are in memory today, so a restart drops
-  both. If they are persisted later, derive the warning on load and keep the
-  first-input clear.
+  both.  If they are persisted later, derive the warning on load and keep
+  the first-input reset.
 
 ## 5. Tests
 
@@ -487,14 +486,14 @@ Update:
   `todo_write`; the closing reminder tag absent from `ctx.messages` and
   storage (the static prompt names the opening tag in prose, so the close
   tag is the leak sentinel);
-  `plan_todo_warning` true for pending/is_plan + unfinished and false for
-  all-completed/empty; a PLAN turn with unfinished todos clears them, yields
-  exactly one `TodoUpdate(items=())`, and the first request's plan reminder
-  mentions the clear; `/mode auto` and other slash commands do not clear;
-  `--plan` and a sticky PLAN turn clear on their first input; a refused
-  `enter_plan_mode` leaves `_plan_entries` at 0; the counter resets on the
-  next turn; a denied/feedback proposal leaves `propose_plan` available for a
-  corrected re-proposal; an all-completed todo list produces no todo reminder.
+  `todo_reset_warning` true for pending/in_progress and false for
+  all-completed/empty, independent of mode; a new turn yields exactly one
+  `TodoUpdate(items=())` and its first request carries no todo reminder; a
+  sticky PLAN turn also starts empty; `/mode auto` and other slash commands
+  do not clear; a refused `enter_plan_mode` leaves the state's
+  `plan_entries` at 0; the counter resets on the next turn; a
+  denied/feedback proposal leaves `propose_plan` available for a corrected
+  re-proposal; an all-completed todo list produces no todo reminder.
 - `tests/test_tools_todo.py`: `has_unfinished_todos` truth table (pending,
   in_progress, completed, empty).
 - `tests/test_renderer.py` / `tests/test_web_ws.py` / `tests/test_web_events.py`:
@@ -556,22 +555,23 @@ prompt rebuilds and phase-tool swaps; fix the stale
   turn in PLAN; `propose_plan` stays available for a corrected proposal.
   Only `enter_plan_mode` is capped.
 - **Token accounting:** request-only reminders are not in the local window
-  estimate (they are added after `get_messages()`/compaction) but are in API
-  `usage`. The local ratio undercounts by the reminder size; the 80%/95%
+  estimate (they are added after `request_messages()`/compaction) but are in
+  API `usage`. The local ratio undercounts by the reminder size; the 80%/95%
   thresholds absorb it.
-- **Stale todos:** unfinished items from an earlier task block planning until
-  they are finished or cleared; the refusal text says so. This applies only
-  before the turn's first entry.
+- **Open todos within a turn:** unfinished items written earlier in the same
+  turn block planning until they are finished or cleared; the refusal text
+  says so. This applies only before the turn's first entry.
 - **Approval mid-run:** `_finish_proposal` transitions before the next request;
   the next reminder is recomputed from live state.
 - **Sticky PLAN across turns:** the first request carries the PLAN reminder
   on a request-local copy of the user message.
-- **Execute turn with live todos:** the first request carries the todo
-  reminder on the user-message copy; the stored message is unchanged.
-- **User-initiated PLAN with unfinished todos:** the warning shows above the
-  input dock; the next turn-starting input clears the list and removes the
-  panel. Slash commands do not clear; all-completed lists never warn, clear,
-  or remind.
+- **Execute turn with live todos:** the turn starts with an empty list, so
+  its first request carries no todo reminder; one written by `todo_write`
+  rides the request after that call. The stored messages are unchanged.
+- **Turn-scoped todos:** a new turn clears the previous list and emits one
+  empty `TodoUpdate`; the warning above the input dock is mode-independent.
+  Slash commands do not clear; all-completed lists do not warn but are
+  cleared at the next turn start.
 - **Reload of an old stored prompt:** `_prompt_stale` forces one rebuild on
   the next `prepare_turn`; the old SQLite row is never sent again.
 - **Compaction:** folds the message body and keeps the leading system+tools
@@ -612,15 +612,14 @@ conversation, a live DeepSeek run shows stable `prompt_cache_hit_tokens`
 across iterations — after the optional usage parsing below, or by
 inspecting the raw API response/log.
 
-Also check the warning path: with unfinished todos, `/plan` shows the warning
-above the CLI prompt / web input dock; sending a message clears the todo
-panel and the plan reminder mentions the clear; `/mode auto` cancels without
-clearing. The web banner re-appears after a reconnect while the condition
-holds.
+Also check the warning path: with unfinished todos, the generic warning shows
+above the CLI prompt / web input dock in any mode; sending a message clears
+the todo panel; slash commands, `/mode` included, do not clear. The web
+banner re-appears after a reconnect while the condition holds.
 
 ```bash
-# Web UI harness (optional): with unfinished todos, switch to PLAN; the
-# banner shows above the input; send a message; the panel clears.
+# Web UI harness (optional): with unfinished todos, the banner shows above
+# the input in any mode; send a message; the panel clears.
 ```
 
 ## 8. Suggestions / follow-ups

@@ -93,12 +93,12 @@ const inPlan = computed(() =>
   (state.session?.mode_label ?? '').toUpperCase() === 'PLAN',
 )
 
-/** The input dock warns when the next message starts a PLAN turn while
- *  todos are still open: that message clears the list.  Mirrors the
- *  server's `plan_todo_warning` predicate (plan pending or live, and at
- *  least one item not completed). */
-const planTodoWarning = computed(() =>
-  inPlan.value && state.todos.some((item) => item.status !== 'completed'),
+/** The input dock warns while finished todos wait at the prompt: the
+ *  next message starts a turn, and every turn starts with an empty list.
+ *  Mirrors the server's `todo_reset_warning` predicate (at least one item
+ *  not completed) — it is independent of the mode. */
+const todoResetWarning = computed(() =>
+  !state.busy && state.todos.some((item) => item.status !== 'completed'),
 )
 
 // The console header's one line: the live conversation's title.  It rides
@@ -979,7 +979,7 @@ function onDividerUp(event: PointerEvent) {
           :mode="pillMode"
           :gating-editable="state.session?.gating_editable ?? false"
           :in-plan="inPlan"
-          :plan-todo-warning="planTodoWarning"
+          :todo-reset-warning="todoResetWarning"
           :model="state.session?.model ?? ''"
           :model-slot="state.session?.model_slot ?? ''"
           :effort="state.session?.effort ?? null"

@@ -97,9 +97,9 @@
   gap: 8px;
 }
 
-/* The plan-switch warning: the next message clears the open todo list.
+/* The turn-reset warning: the next message clears the open todo list.
    Sits inside the bar, above the field, so it is read before typing. */
-.input-bar-plan-warning {
+.input-bar-todo-warning {
   padding: 6px 10px;
   border: 1px solid var(--warning);
   border-radius: 6px;
