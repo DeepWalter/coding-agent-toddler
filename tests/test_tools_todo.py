@@ -116,6 +116,16 @@ def test_todo_state_reset_clears_the_snapshot():
 # ---------------------------------------------------------------------------
 
 
+def test_every_status_has_its_reminder_marker():
+    """The marker is bound to the status, so a new status cannot ship
+    without deciding how the reminder renders it."""
+    assert {status: status.marker for status in TodoStatus} == {
+        TodoStatus.PENDING: "[ ]",
+        TodoStatus.IN_PROGRESS: "[>]",
+        TodoStatus.COMPLETED: "[x]",
+    }
+
+
 def test_has_unfinished_todos_is_false_for_an_empty_list():
     assert has_unfinished_todos(()) is False
 

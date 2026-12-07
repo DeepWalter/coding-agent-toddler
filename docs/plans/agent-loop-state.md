@@ -194,10 +194,9 @@ the executor does not learn about `AgentLoopState`, which avoids a
   place; `toddler/agent/reminders.py` is deleted.
 - Keep the layer free of a runtime `toddler.tools` import: importing any
   tool module runs the tools package `__init__`, which registers the whole
-  catalog at import time.  Annotate `TodoItem` under `TYPE_CHECKING` and
-  key the status markers by value (`"pending"`, `"in_progress"`,
-  `"completed"`) — a `StrEnum` member reads as its value.  A subprocess
-  test pins the invariant.
+  catalog at import time.  Annotate `TodoItem` under `TYPE_CHECKING`; the
+  reminder reads the marker off the item's own `TodoStatus.marker`, so no
+  tools import is needed.  A subprocess test pins the invariant.
 - `append_reminder` keeps its contract: return a new list, decorate the
   last message (last `tool_result` block or a user content block), never
   mutate the source.
@@ -410,10 +409,10 @@ Update:
   `request_messages()` without a reminder or `get_messages()` directly.
 - **No runtime tools import in `context/`:** the reminder builders live
   in `context/reminders.py` but annotate `TodoItem` only under
-  `TYPE_CHECKING` and key status markers by value.  A plain
-  `toddler.tools.todo` import would run the tools package `__init__` and
-  register the whole catalog at import time — the coupling the prompt
-  builder already avoids.
+  `TYPE_CHECKING` and read the marker off the item's own
+  `TodoStatus.marker`.  A plain `toddler.tools.todo` import would run the
+  tools package `__init__` and register the whole catalog at import time —
+  the coupling the prompt builder already avoids.
 
 ## 9. Verification
 

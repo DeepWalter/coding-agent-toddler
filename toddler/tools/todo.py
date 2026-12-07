@@ -50,6 +50,23 @@ class TodoStatus(StrEnum):
     IN_PROGRESS = "in_progress"
     COMPLETED = "completed"
 
+    @property
+    def marker(self) -> str:
+        """The marker this status renders as in the model-facing reminder.
+
+        Human-facing surfaces keep their own glyphs (the CLI's emoji, the
+        web's icons); this is the reminder's ASCII format, read off the
+        item's status so the reminder module needs no tools import.
+        """
+        match self:
+            case TodoStatus.PENDING:
+                return "[ ]"
+            case TodoStatus.IN_PROGRESS:
+                return "[>]"
+            case TodoStatus.COMPLETED:
+                return "[x]"
+        raise ValueError(f"No reminder marker for todo status {self!r}.")
+
 
 # All statuses in lifecycle order, as plain strings.  Derived from the
 # enum so a vocabulary change propagates.
