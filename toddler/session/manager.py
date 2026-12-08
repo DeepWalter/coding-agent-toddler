@@ -70,7 +70,7 @@ class SessionManager:
 
     The CLI talks ONLY to this object.  It creates and manages:
 
-    - ToolRegistry + ToolExecutor
+    - ToolManager (registry, availability, executor)
     - ContextManager (+ its internal sub-components)
     - AgentLoop (lazily)
     - CheckpointManager (deferred until session resolution)
