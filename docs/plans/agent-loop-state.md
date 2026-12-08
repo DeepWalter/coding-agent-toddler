@@ -57,20 +57,29 @@ todo persistence.
 
 ## Lifetime model
 
-> **Revision — turn-scoped todo list.**  The ToolManager design
-> (`docs/plans/tool-manager.md`) moved the live `TodoState` into the
-> turn state: `AgentLoopState.todos` is a fresh list per turn, written
-> by `todo_write`, and the session keeps only a display snapshot.  The
-> table below reflects that end state; the sections after it are the
-> earlier shared-object plan and are superseded where they disagree.
+> **Revision — turn-scoped todo list and tool-applied state.**  The
+> ToolManager design (`docs/plans/tool-manager.md`) moved the live
+> `TodoState` into the turn state: `AgentLoopState.todos` is a fresh
+> list per turn, written by `todo_write`, and the session keeps only a
+> display snapshot.  The state also carries the session's live
+> `PermissionManager` as a write-through `permission_mode` property, and
+> the control tools write the turn state themselves:
+> `enter_plan_mode` sets `mode=PLAN` and increments `plan_entries`,
+> `propose_plan` sets `mode=EXECUTE` after a successful validation.
+> The loop's availability and decision checks go through
+> `ToolManager`, and the executor keeps no availability hook — section
+> 3's `unavailable_reason` closure is superseded by
+> `ToolManager.execute`.  The table below reflects that end state; the
+> sections after it are the earlier plan and are superseded where they
+> disagree.
 
 | State | Lifetime | Owner / writer |
 |---|---|---|
 | machine mode, `plan_pending` | cross-turn | `SessionManager` (machine) |
 | live todo list | turn | `AgentLoopState.todos`, mutated by `todo_write` |
 | todo display snapshot | session | `SessionManager._todos_snapshot` |
-| `AgentLoopState.mode` | turn | session, at the two transitions |
-| `AgentLoopState.plan_entries` | turn | session, on a successful entry |
+| `AgentLoopState.mode` | turn | control tools; session syncs the machine |
+| `AgentLoopState.plan_entries` | turn | `enter_plan_mode`, on success |
 | iteration, tokens, pending approval | run | `AgentLoop` locals |
 
 The *object* is turn-scoped; the *values* it exposes have mixed
@@ -204,6 +213,12 @@ hook.  The session wires it to the current turn state (defense in depth);
 the executor does not learn about `AgentLoopState`, which avoids a
 `tools -> agent` import and a package cycle.
 
+> **Superseded by `docs/plans/tool-manager.md`.**  The executor keeps no
+> `unavailable_reason` hook at all.  The second check is
+> `ToolManager.execute`, which has the turn state and enforces
+> availability before ordering a checkpoint; `tools/` imports no agent
+> module at runtime.
+
 ## 4. Move request decoration into the context manager
 
 ### `toddler/context/reminders.py`
@@ -305,6 +320,14 @@ self._loop_state = AgentLoopState(
   `self._loop_state.mode = MODE_EXECUTE`.
 - The machine remains the cross-turn authority; these two writes keep the
   turn state in sync at the same handoff that already exists.
+
+> **Superseded by `docs/plans/tool-manager.md`.**  The control tools write
+> the turn state themselves (`enter_plan_mode`: PLAN + one entry;
+> approved `propose_plan`: EXECUTE), so these handlers only transition
+> the cross-turn machine.  The session keeps no `_loop_state` field: the
+> turn state is a local created in `process_turn` and passed to
+> `agent.run(state=...)`, and `_todos_snapshot` is the only cross-turn
+> todo value.
 
 ### Generalized warning
 

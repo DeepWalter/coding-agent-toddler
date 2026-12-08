@@ -264,6 +264,10 @@ class ToolAvailabilityPolicy:
   same corrective `ToolResult` when unavailable. Defense in depth only.
 - Update the class docstring: it now enforces availability, not permissions.
 
+> **Superseded by `docs/plans/tool-manager.md`.**  The executor has no
+> availability hook; `ToolManager.execute` performs the defense-in-depth
+> check over the same turn state before ordering a checkpoint.
+
 ### `toddler/session/manager.py`
 - Build `ToolAvailabilityPolicy(self._registry)`; pass it to `AgentLoop` and
   wire the executor's defense-in-depth hook to the current turn state.
@@ -431,16 +435,17 @@ live progress record within a turn; across turns, the list is only a
 display snapshot.
 
 - **Reset**: every `SessionManager.process_turn` starts by clearing the
-  previous turn's list (if any), after `begin_turn` and before `_run_phase`:
+  previous turn's display snapshot (if any), after `begin_turn` and before
+  `_run_phase`:
   ```python
-  had_todos = bool(self._todo_state.items)
-  self._todo_state.reset()
+  had_todos = bool(self._todos_snapshot)
+  self._todos_snapshot = ()
   if had_todos:
       yield TodoUpdate(items=())
   ```
-  `TodoState.reset()` clears `_last_emitted` too, so `take_update()` would
-  report no change; the explicit `TodoUpdate(items=())` is what removes the
-  panel.  The reset runs for every turn, not just PLAN.
+  The live list is `turn_state.todos`, a fresh `TodoState` per turn; the
+  snapshot is display-only.  The explicit `TodoUpdate(items=())` is what
+  removes the panel.  The reset runs for every turn, not just PLAN.
 - **What clears**: only a real user message that starts a turn. Slash
   commands (`/mode`, `/compact`, `/quit`), mode toggles, reconnects, and
   empty input never reach the reset.
@@ -464,6 +469,31 @@ display snapshot.
 - **Persistence**: mode and todos are in memory today, so a restart drops
   both.  If they are persisted later, derive the warning on load and keep
   the first-input reset.
+
+### ToolManager (revision)
+
+The follow-up `docs/plans/tool-manager.md` refactor replaced the loop's
+five tool collaborators with one manager and moved the state writes into
+the tools.  The cache invariant is unchanged.
+
+- `SessionManager` builds one `ToolManager` over one registry; the loop
+  takes the serialized schemas and every decision from it.  One registry
+  object, one serialized tool list per conversation.
+- Availability is per call and never a registry change: the loop's
+  pre-gate check and `ToolManager.execute`'s defense-in-depth check both
+  read the live turn state.  The executor has no availability hook.
+- The control tools write the turn state: `enter_plan_mode` sets PLAN and
+  increments `plan_entries`; an approved `propose_plan` sets EXECUTE after
+  validation; `todo_write` replaces `turn_state.todos`.  The session no
+  longer infers the plan mode change from `ToolCallEnd` events; those
+  handlers only sync the cross-turn machine.
+- `AgentLoopState` carries the session's `PermissionManager`
+  (write-through `permission_mode`).  "Approve and run automatic" is
+  `ChoiceLevel.APPROVE_AUTO`; the loop sets AUTO after the approved call
+  succeeds.
+- The live todo list is `turn_state.todos`, fresh per turn; the session
+  keeps only `_todos_snapshot` for `hello.todos`, `todo_reset_warning`,
+  and the turn-start empty frame.
 
 ## 5. Tests
 

@@ -1,5 +1,21 @@
 # Tool-Driven Plan Mode
 
+> **Revision 5 — approve and run automatic; tool-applied state.** The
+> ToolManager refactor (`docs/plans/tool-manager.md`) brought back the
+> permission-changing approval row as a gate-wide choice level:
+> `ChoiceLevel.APPROVE_AUTO` ("Approve and run automatic") is offered by
+> `propose_plan` alongside Approve, Deny, and the feedback row.  Both
+> approve levels answer `GRANTED`; the loop — the only layer that sees
+> which row was chosen — sets `state.permission_mode = AUTO` after the
+> approved call **succeeds**, so a malformed plan changes neither the
+> mode nor gating.  The plan tool never imports `PermissionMode`.
+> The control tools now apply their own turn-state transitions:
+> `enter_plan_mode` sets `mode=PLAN` and increments `plan_entries`;
+> `propose_plan` sets `mode=EXECUTE` after validation.  The session's
+> `ToolCallEnd` handlers only sync the cross-turn machine, and the live
+> todo list is turn-scoped (`AgentLoopState.todos`) with a session-side
+> display snapshot.
+
 > **Revision 4 — turn-scoped state.** The follow-up refactor
 > (`docs/plans/agent-loop-state.md`) moved `AgentStateMachine` to
 > `toddler/session/state_machine.py`, where its cross-turn lifetime belongs,
