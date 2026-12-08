@@ -10,6 +10,7 @@ from tests.mocks import (
     tool_use_response,
 )
 from toddler.agent.events import TodoUpdate
+from toddler.agent.loop_state import AgentLoopState
 from toddler.config.settings import Settings
 from toddler.session.database import SQLiteDatabase
 from toddler.session.manager import SessionManager
@@ -180,18 +181,25 @@ def test_tool_schema_uses_the_status_vocabulary():
     ]
 
 
-@pytest.mark.asyncio
-async def test_tool_execute_replaces_the_shared_state():
-    state = TodoState()
-    tool = TodoWriteTool(state)
+def _turn_state() -> AgentLoopState:
+    return AgentLoopState(mode=MODE_EXECUTE)
 
-    result = await tool.execute(todos=[
-        {"content": "one", "status": "in_progress"},
-        {"content": "two", "status": "pending"},
-    ])
+
+@pytest.mark.asyncio
+async def test_tool_execute_replaces_the_turn_state():
+    state = _turn_state()
+    tool = TodoWriteTool()
+
+    result = await tool.execute(
+        todos=[
+            {"content": "one", "status": "in_progress"},
+            {"content": "two", "status": "pending"},
+        ],
+        loop_state=state,
+    )
 
     assert result.success
-    assert state.items == (
+    assert state.todos.items == (
         TodoItem("one", TodoStatus.IN_PROGRESS),
         TodoItem("two", TodoStatus.PENDING),
     )
@@ -200,30 +208,64 @@ async def test_tool_execute_replaces_the_shared_state():
 
 @pytest.mark.asyncio
 async def test_tool_execute_clears_with_an_empty_list():
-    state = TodoState()
-    state.replace((TodoItem("one", TodoStatus.PENDING),))
-    tool = TodoWriteTool(state)
+    state = _turn_state()
+    state.todos.replace((TodoItem("one", TodoStatus.PENDING),))
+    tool = TodoWriteTool()
 
-    result = await tool.execute(todos=[])
+    result = await tool.execute(todos=[], loop_state=state)
 
     assert result.success
-    assert state.items == ()
+    assert state.todos.items == ()
     assert "cleared" in result.output
 
 
 @pytest.mark.asyncio
 async def test_tool_execute_returns_a_correctable_error():
-    state = TodoState()
-    tool = TodoWriteTool(state)
+    state = _turn_state()
+    tool = TodoWriteTool()
 
-    result = await tool.execute(todos=[
-        {"content": "one", "status": "in_progress"},
-        {"content": "two", "status": "in_progress"},
-    ])
+    result = await tool.execute(
+        todos=[
+            {"content": "one", "status": "in_progress"},
+            {"content": "two", "status": "in_progress"},
+        ],
+        loop_state=state,
+    )
 
     assert not result.success
     assert "At most one" in result.error
-    assert state.items == ()
+    assert state.todos.items == ()
+
+
+@pytest.mark.asyncio
+async def test_the_tool_holds_no_state_between_calls():
+    """The target list is the caller's, per call — the tool is a pure
+    ``(parameters, state) -> result`` function."""
+    tool = TodoWriteTool()
+    first = _turn_state()
+    second = _turn_state()
+
+    await tool.execute(
+        todos=[{"content": "first", "status": "pending"}],
+        loop_state=first,
+    )
+    await tool.execute(
+        todos=[{"content": "second", "status": "pending"}],
+        loop_state=second,
+    )
+
+    assert [item.content for item in first.todos.items] == ["first"]
+    assert [item.content for item in second.todos.items] == ["second"]
+
+
+@pytest.mark.asyncio
+async def test_a_direct_call_without_a_turn_fails_cleanly():
+    result = await TodoWriteTool().execute(
+        todos=[{"content": "one", "status": "pending"}],
+    )
+
+    assert not result.success
+    assert "without one" in (result.error or "")
 
 
 # ---------------------------------------------------------------------------

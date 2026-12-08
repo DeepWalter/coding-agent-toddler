@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import pytest
 
+from toddler.agent.loop_state import AgentLoopState
 from toddler.tools import HIDDEN_TOOL_NAMES
-from toddler.tools.base import MODE_PLAN
+from toddler.tools.base import MODE_EXECUTE, MODE_PLAN
 from toddler.tools.plan import (
     PROPOSE_PLAN_NAME,
     Plan,
@@ -113,18 +114,39 @@ def test_the_tool_is_interactive_and_drawn():
 
 
 @pytest.mark.asyncio
-async def test_execute_returns_the_execution_contract():
+async def test_execute_returns_the_execution_contract_and_arms_execution():
+    state = AgentLoopState(mode=MODE_PLAN)
+
     result = await _tool().execute(
         title="Fix auth", plan_markdown="# Plan\n\nDo it.",
+        loop_state=state,
     )
+
     assert result.success
     assert "approved" in result.output
     assert "todo_write" in result.output
     assert "in order" in result.output
+    assert state.mode == MODE_EXECUTE
 
 
 @pytest.mark.asyncio
-async def test_execute_reports_a_correctable_error():
-    result = await _tool().execute(title="T", plan_markdown="")
+async def test_a_malformed_plan_leaves_the_turn_in_plan():
+    state = AgentLoopState(mode=MODE_PLAN)
+
+    result = await _tool().execute(
+        title="T", plan_markdown="", loop_state=state,
+    )
+
     assert not result.success
     assert "plan_markdown" in result.error
+    assert state.mode == MODE_PLAN
+
+
+@pytest.mark.asyncio
+async def test_a_direct_call_without_a_turn_fails_cleanly():
+    result = await _tool().execute(
+        title="T", plan_markdown="# Plan",
+    )
+
+    assert not result.success
+    assert "without one" in (result.error or "")

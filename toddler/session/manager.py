@@ -43,18 +43,14 @@ from toddler.session.models import MAX_TITLE_LENGTH, Conversation, Session
 from toddler.session.state_machine import AgentMode, AgentStateMachine
 from toddler.session.storage import StorageManager
 from toddler.tools import create_default_registry
-from toddler.tools.base import MODE_EXECUTE, MODE_PLAN, ToolResult
+from toddler.tools.base import ToolResult
 from toddler.tools.plan import ENTER_PLAN_MODE_NAME, PROPOSE_PLAN_NAME
 from toddler.tools.policy import (
     FileScopePolicy,
     PermissionManager,
     PermissionMode,
 )
-from toddler.tools.todo import (
-    TodoItem,
-    TodoState,
-    has_unfinished_todos,
-)
+from toddler.tools.todo import TodoItem, has_unfinished_todos
 
 logger = logging.getLogger(__name__)
 
@@ -118,17 +114,11 @@ class SessionManager:
         # effect immediately without rebuilding.
         self._perm_mgr = PermissionManager()
 
-        # Shared todo list — the todo_write tool mutates it; the manager
-        # diffs it after each completed tool call to emit TodoUpdate.
-        # Session-scoped and in memory.
-        self._todo_state = TodoState()
-
-        # The live state one turn runs against.  Created by process_turn
-        # after begin_turn; the loop reads it, the two plan transitions
-        # below write its mode, and a turn's end drops it.  The todo
-        # object it points at is session-scoped; the contents are reset
-        # at every turn start.
-        self._loop_state: AgentLoopState | None = None
+        # The display snapshot of the last turn's todo list.  The live
+        # list belongs to the turn (``turn_state.todos``); this copy is
+        # what ``hello.todos``, the reset warning, and the turn-start
+        # empty frame read between turns.
+        self._todos_snapshot: tuple[TodoItem, ...] = ()
 
         # Where the tools' files live — the working directory the registry
         # hands to every tool, so a tool can place the paths a call names
@@ -142,10 +132,7 @@ class SessionManager:
         # serialized list is part of the provider's cached prefix and must
         # never change mid-conversation.
         self._tool_manager = ToolManager(
-            create_default_registry(
-                scope_policy=self._scope_policy,
-                todo_state=self._todo_state,
-            ),
+            create_default_registry(scope_policy=self._scope_policy),
             checkpoint_cb=create_checkpoint_callback(
                 ckpt_manager=self._ckpt_mgr,
             ),
@@ -310,8 +297,8 @@ class SessionManager:
 
     @property
     def todos(self) -> tuple[TodoItem, ...]:
-        """The current todo list — session-scoped and in memory only."""
-        return self._todo_state.items
+        """The last turn's todo list, for display only."""
+        return self._todos_snapshot
 
     @property
     def mode_label(self) -> str:
@@ -515,23 +502,22 @@ class SessionManager:
         # leftover (FINISHED, or an interrupted EXECUTING) itself.
         self._sm.begin_turn(force_plan=force_plan)
 
-        # Todos belong to one turn.  Clear the previous turn's list (if
-        # any) and tell the front-ends: the list a finished, cancelled,
-        # or failed turn left behind is a display-only snapshot, and the
-        # next turn regenerates what it needs from the transcript.
-        # reset() clears the emitted snapshot too, so the explicit empty
-        # update is what removes the panel.
-        had_todos = bool(self._todo_state.items)
-        self._todo_state.reset()
+        # Todos belong to one turn.  Clear the previous turn's display
+        # snapshot (if any) and tell the front-ends: the list a finished,
+        # cancelled, or failed turn left behind is display-only, and the
+        # next turn regenerates what it needs from the transcript.  The
+        # explicit empty update is what removes the panel.
+        had_todos = bool(self._todos_snapshot)
+        self._todos_snapshot = ()
         if had_todos:
             yield TodoUpdate(items=())
 
         # The live state this turn runs against.  A turn that starts in
         # PLAN has already spent its plan cycle, so enter_plan_mode is
-        # refused from its first request.
-        self._loop_state = AgentLoopState(
+        # refused from its first request.  ``todos`` defaults to a fresh
+        # list for this turn.
+        turn_state = AgentLoopState(
             mode=self._sm.get_mode_hint(),
-            todos=self._todo_state,
             plan_entries=int(self._sm.is_plan),
             permission_manager=self._perm_mgr,
         )
@@ -554,6 +540,7 @@ class SessionManager:
             async for event in self._run_phase(
                 user_input,
                 config=config,
+                state=turn_state,
                 request_title=request_title,
             ):
                 if isinstance(event, ConversationTitle):
@@ -602,10 +589,11 @@ class SessionManager:
             if finished_normally and not self._sm.is_plan:
                 self._sm.mark_finished()
         finally:
-            # Between turns there is no live state: the executor's
-            # defense-in-depth check must not judge a direct call
-            # against the turn that just ended.
-            self._loop_state = None
+            # The live list dies with the turn; keep its last contents
+            # for display.  A turn closed after a todo_write ran but
+            # before the update frame was emitted still shows the last
+            # list, and the next turn clears it.
+            self._todos_snapshot = turn_state.todos.items
 
     async def cancel_turn(self) -> list[ToolCallEnd]:
         """Record a cancelled turn, repair state, and persist it.
@@ -795,6 +783,7 @@ class SessionManager:
 
     async def _run_phase(
         self, user_input: str, *, config: TurnConfig,
+        state: AgentLoopState,
         request_title: bool = False,
     ) -> AsyncIterator[AgentEvent]:
         """Run one agent-loop phase and persist afterward.
@@ -810,7 +799,7 @@ class SessionManager:
             max_iterations=self._settings.max_iterations,
             stream=stream,
             request_title=request_title,
-            state=self._loop_state,
+            state=state,
         )
 
         usage: TokenUsage | None = None
@@ -820,8 +809,9 @@ class SessionManager:
                 usage = event.usage
             yield event
             if isinstance(event, ToolCallEnd):
-                update = self._todo_state.take_update()
+                update = state.todos.take_update()
                 if update is not None:
+                    self._todos_snapshot = update
                     yield TodoUpdate(items=update)
 
         # Persist after the phase completes.
@@ -855,13 +845,15 @@ class SessionManager:
     # ------------------------------------------------------------------
 
     def _enter_plan_mode(self, event: ToolCallEnd) -> None:
-        """Switch a running EXECUTING turn into PLAN after the model asks.
+        """Sync the cross-turn machine after a successful plan entry.
 
-        The tool is ``READ``, so a successful result is the model's
-        request, not the user's decision — that remains the later
-        ``propose_plan`` gate.  Nothing is registered or deregistered:
-        availability is evaluated per call, so the next request already
-        refuses the EXECUTE-only tools and allows ``propose_plan``.
+        The tool itself has already flipped the turn state into PLAN and
+        spent its cycle.  This handler only moves the machine (a
+        successful result is the model's request; the user's decision
+        remains the later ``propose_plan`` gate) and pins gating to
+        MANUAL for the research phase.  Nothing is registered or
+        deregistered: availability is evaluated per call, so the next
+        request already refuses the EXECUTE-only tools.
         """
         if event.result is None or not event.result.success:
             return
@@ -869,9 +861,6 @@ class SessionManager:
             return
         if not self._sm.transition(AgentMode.PLAN):
             return
-        if self._loop_state is not None:
-            self._loop_state.mode = MODE_PLAN
-            self._loop_state.plan_entries += 1
         self._pin_manual_for_plan()
 
     def _pin_manual_for_plan(self) -> None:
@@ -888,20 +877,16 @@ class SessionManager:
     # ------------------------------------------------------------------
 
     def _arm_execution(self) -> None:
-        """Switch the turn from planning to execution, once.
+        """Sync the cross-turn machine after an approved proposal.
 
-        Called after the approved ``propose_plan`` call completes — a
-        successful result *is* the approval, since the tool only runs
-        when the gate granted it.  The system prompt and the tool
-        registry do not change; the next request's availability check
-        allows ``todo_write`` and refuses ``propose_plan`` on its own.
+        The tool itself has already flipped the turn state to EXECUTE;
+        this handler moves the machine only.  Called after the approved
+        ``propose_plan`` call completes — a successful result *is* the
+        approval, since the tool only runs when the gate granted it.
         """
         if self._sm.current_mode is not AgentMode.PLAN:
             return
-        if not self._sm.transition(AgentMode.EXECUTING):
-            return
-        if self._loop_state is not None:
-            self._loop_state.mode = MODE_EXECUTE
+        self._sm.transition(AgentMode.EXECUTING)
 
     def _finish_proposal(self, event: ToolCallEnd) -> None:
         """Switch to execution after an approved proposal.
@@ -927,7 +912,7 @@ class SessionManager:
         so the warning is the list's own unfinished state.  It is
         state-derived, not a one-shot event, so it survives reconnects.
         """
-        return has_unfinished_todos(self._todo_state.items)
+        return has_unfinished_todos(self._todos_snapshot)
 
     # ------------------------------------------------------------------
     # Conversation scope
@@ -963,7 +948,7 @@ class SessionManager:
 
         # The todo list belongs to the conversation; a new one starts
         # without any (it is never persisted).  Plan mode does too.
-        self._todo_state.reset()
+        self._todos_snapshot = ()
         self._leave_plan_mode()
 
         if title and self._conv:
@@ -1065,7 +1050,7 @@ class SessionManager:
         # Reactivate the resumed conversation.
         conv.status = "active"
         self._conv = conv
-        self._todo_state.reset()
+        self._todos_snapshot = ()
         # The plan belonged to the conversation we are leaving.
         self._leave_plan_mode()
         await self._activate_context()
@@ -1122,7 +1107,7 @@ class SessionManager:
         # one it was built with — and the state that belonged to the
         # session we are leaving.
         self._agent_impl = None
-        self._todo_state.reset()
+        self._todos_snapshot = ()
         self._leave_plan_mode()
 
         if self._ckpt_mgr is not None:

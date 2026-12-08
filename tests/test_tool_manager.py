@@ -288,6 +288,23 @@ async def test_extra_params_are_injected():
 
 
 @pytest.mark.asyncio
+async def test_every_call_receives_the_live_turn_state():
+    """The manager injects the same mutable object the loop holds, so a
+    control tool's change is visible to the next call."""
+    tool = _EchoTool()
+    manager = ToolManager(_registry(tool))
+    state = _state()
+
+    await manager.execute(
+        _call("echo"),
+        state=state,
+        decision=ToolDecision(Permission.READ, Decision.ALLOW),
+    )
+
+    assert tool.seen["loop_state"] is state
+
+
+@pytest.mark.asyncio
 async def test_an_unavailable_call_does_not_run_or_checkpoint():
     tool = _PlanOnlyTool()
     checkpoints: list[str] = []

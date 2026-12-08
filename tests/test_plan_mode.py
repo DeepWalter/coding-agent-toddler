@@ -1070,9 +1070,7 @@ class TestSessionManagerPlanWorkflow:
     async def test_a_sticky_plan_turn_also_starts_empty(
         self, session_mgr, llm,
     ):
-        session_mgr._todo_state.replace(
-            (TodoItem("Keep me", TodoStatus.PENDING),),
-        )
+        session_mgr._todos_snapshot = (TodoItem("Keep me", TodoStatus.PENDING),)
         session_mgr.state_machine.begin_turn(force_plan=True)
         llm._sequence = [_proposal()]
         gen = session_mgr.process_turn("continue")
@@ -1091,23 +1089,17 @@ class TestSessionManagerPlanWorkflow:
         session_mgr.state_machine.flag_plan_pending()
         assert session_mgr.todo_reset_warning is False
 
-        session_mgr._todo_state.replace(
-            (TodoItem("a", TodoStatus.PENDING),),
-        )
+        session_mgr._todos_snapshot = (TodoItem("a", TodoStatus.PENDING),)
         assert session_mgr.todo_reset_warning is True
 
         # Still true while a plan is armed and while one is open.
         session_mgr.state_machine.begin_turn(force_plan=True)
         assert session_mgr.todo_reset_warning is True
 
-        session_mgr._todo_state.replace(
-            (TodoItem("a", TodoStatus.COMPLETED),),
-        )
+        session_mgr._todos_snapshot = (TodoItem("a", TodoStatus.COMPLETED),)
         assert session_mgr.todo_reset_warning is False
 
-        session_mgr._todo_state.replace(
-            (TodoItem("a", TodoStatus.IN_PROGRESS),),
-        )
+        session_mgr._todos_snapshot = (TodoItem("a", TodoStatus.IN_PROGRESS),)
         assert session_mgr.todo_reset_warning is True
 
     @pytest.mark.asyncio

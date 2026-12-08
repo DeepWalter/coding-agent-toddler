@@ -10,6 +10,8 @@ result.
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from toddler.tools.base import BaseTool, ToolResult
 from toddler.tools.policy import Permission
 from toddler.tools.prompts import (
@@ -21,6 +23,9 @@ from toddler.tools.prompts import (
     QuestionValidationError,
 )
 from toddler.tools.registry import TOOL_CATALOG
+
+if TYPE_CHECKING:
+    from toddler.agent.loop_state import AgentLoopState
 
 __all__ = [
     "ASK_USER_USAGE",
@@ -326,6 +331,7 @@ class QuestionTool(BaseTool):
         questions: object,
         answers: list[PromptAnswer],
         parsed_questions: tuple[Question, ...] | None = None,
+        *, loop_state: AgentLoopState | None = None,
     ) -> ToolResult:
         """Return the user's answers as this call's tool result.
 

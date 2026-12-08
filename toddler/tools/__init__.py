@@ -133,7 +133,6 @@ HIDDEN_TOOL_NAMES = frozenset(
 def create_default_registry(
     *,
     scope_policy: FileScopePolicy | None = None,
-    todo_state: TodoState | None = None,
 ) -> ToolRegistry:
     """Return a :class:`ToolRegistry` holding every catalog tool.
 
@@ -157,18 +156,8 @@ def create_default_registry(
         Where this session's workspace and restricted paths are.  Built
         by :class:`~toddler.session.manager.SessionManager`, which owns
         the working directory the tools run in.
-    todo_state:
-        The session's shared todo list.  ``todo_write`` mutates it, so
-        the session hands in the one it also reads; a fresh state is
-        created when omitted (a test building a bare registry).
     """
     registry = ToolRegistry(name="default")
-    state = todo_state if todo_state is not None else TodoState()
     for definition in TOOL_CATALOG.list_all():
-        tool = (
-            TodoWriteTool(state, scope_policy=scope_policy)
-            if isinstance(definition, TodoWriteTool)
-            else type(definition)(scope_policy=scope_policy)
-        )
-        registry.register(tool)
+        registry.register(type(definition)(scope_policy=scope_policy))
     return registry

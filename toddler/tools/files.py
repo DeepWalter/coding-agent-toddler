@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from toddler.tools.base import BaseTool, ToolResult
 from toddler.tools.policy import Permission, display_path
 from toddler.tools.registry import TOOL_CATALOG
+
+if TYPE_CHECKING:
+    from toddler.agent.loop_state import AgentLoopState
 
 # ---------------------------------------------------------------------------
 # ReadFile
@@ -61,6 +65,7 @@ class ReadFile(BaseTool):
         file_path: str,
         offset: int | None = None,
         limit: int | None = None,
+        *, loop_state: AgentLoopState | None = None,
     ) -> ToolResult:
         path = Path(file_path).expanduser().resolve()
         # What the file is called to whoever asked for it: the resolved
@@ -166,7 +171,10 @@ class WriteFile(BaseTool):
     def permission(self) -> Permission:
         return Permission.WRITE
 
-    async def execute(self, file_path: str, content: str) -> ToolResult:
+    async def execute(
+        self, file_path: str, content: str,
+        *, loop_state: AgentLoopState | None = None,
+    ) -> ToolResult:
         path = Path(file_path).expanduser().resolve()
         named = display_path(file_path)
 
@@ -262,6 +270,7 @@ class EditFile(BaseTool):
         old_string: str,
         new_string: str,
         replace_all: bool = False,
+        *, loop_state: AgentLoopState | None = None,
     ) -> ToolResult:
         path = Path(file_path).expanduser().resolve()
         named = display_path(file_path)

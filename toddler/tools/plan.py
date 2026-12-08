@@ -10,16 +10,21 @@ the general todo list, not part of the plan.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from toddler.tools.base import (
     MODE_EXECUTE,
     MODE_PLAN,
     BaseTool,
     ToolResult,
+    _no_turn_state,
 )
 from toddler.tools.policy import Permission
 from toddler.tools.prompts import ContentFormat
 from toddler.tools.registry import TOOL_CATALOG
+
+if TYPE_CHECKING:
+    from toddler.agent.loop_state import AgentLoopState
 
 __all__ = [
     "ENTER_PLAN_MODE_NAME",
@@ -126,8 +131,17 @@ class EnterPlanModeTool(BaseTool):
         user's decision."""
         return Permission.READ
 
-    async def execute(self) -> ToolResult:
-        """Return the research-phase contract the model reads next."""
+    async def execute(
+        self, *, loop_state: AgentLoopState | None = None,
+    ) -> ToolResult:
+        """Switch the turn into PLAN and return the research contract."""
+        if loop_state is None:
+            return _no_turn_state(self.name)
+        # The availability check has already established EXECUTE mode, a
+        # spent-or-unspent cycle, and no open todos.  Mutate last: the
+        # turn changes only because this call succeeded.
+        loop_state.mode = MODE_PLAN
+        loop_state.plan_entries += 1
         return ToolResult(
             tool_name=self.name,
             success=True,
@@ -207,13 +221,18 @@ class ProposePlanTool(BaseTool):
         return Plan.from_arguments(kwargs).title
 
     async def execute(
-        self, title: object, plan_markdown: object,
+        self, title: object, plan_markdown: object, *,
+        loop_state: AgentLoopState | None = None,
     ) -> ToolResult:
         """Return the approval ack after the user granted the call.
 
         The plan body stays in the assistant's own call; the ack carries
-        the execution contract and the todo_list instruction.
+        the execution contract and the todo_list instruction.  The mode
+        flips only after validation succeeds, so a malformed plan leaves
+        the turn in PLAN.
         """
+        if loop_state is None:
+            return _no_turn_state(self.name)
         try:
             plan = Plan.from_arguments(
                 {"title": title, "plan_markdown": plan_markdown},
@@ -228,6 +247,7 @@ class ProposePlanTool(BaseTool):
                     "Send the complete corrected plan."
                 ),
             )
+        loop_state.mode = MODE_EXECUTE
         return ToolResult(
             tool_name=self.name,
             success=True,

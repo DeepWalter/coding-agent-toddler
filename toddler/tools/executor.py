@@ -82,9 +82,9 @@ class ToolExecutor:
         the checkpoint only: a call that changes state gets its snapshot
         taken before it runs.
 
-        *extra_params* are loop-injected arguments for a tool the loop
-        paused on — an ask-user tool's ``answers``, and the questions the
-        gate already parsed.  They are not part of the model's schema and
+        *extra_params* are caller-injected private arguments — an
+        ask-user tool's ``answers`` and parsed questions, and the turn's
+        ``loop_state``.  They are not part of the model's schema and
         never appear in the call's stored parameters; they are merged in
         next to the call's own arguments just before ``execute``.
 

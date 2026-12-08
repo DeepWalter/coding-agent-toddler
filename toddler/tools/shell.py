@@ -9,6 +9,7 @@ import shlex
 from collections.abc import Iterator
 from itertools import islice
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from toddler.tools.base import BaseTool, ToolResult
 from toddler.tools.policy import (
@@ -18,6 +19,9 @@ from toddler.tools.policy import (
     display_path,
 )
 from toddler.tools.registry import TOOL_CATALOG
+
+if TYPE_CHECKING:
+    from toddler.agent.loop_state import AgentLoopState
 
 # ---------------------------------------------------------------------------
 # Command classification — patterns for safe vs dangerous commands
@@ -502,6 +506,7 @@ class Shell(BaseTool):
         command: str,
         working_dir: str | None = None,
         timeout: int | None = None,
+        *, loop_state: AgentLoopState | None = None,
     ) -> ToolResult:
         cwd = str(_working_dir(working_dir))
         if working_dir and not Path(cwd).is_dir():

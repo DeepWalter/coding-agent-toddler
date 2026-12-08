@@ -13,10 +13,19 @@ import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
+from typing import TYPE_CHECKING
 
-from toddler.tools.base import MODE_EXECUTE, BaseTool, ToolResult
-from toddler.tools.policy import FileScopePolicy, Permission
+from toddler.tools.base import (
+    MODE_EXECUTE,
+    BaseTool,
+    ToolResult,
+    _no_turn_state,
+)
+from toddler.tools.policy import Permission
 from toddler.tools.registry import TOOL_CATALOG
+
+if TYPE_CHECKING:
+    from toddler.agent.loop_state import AgentLoopState
 
 __all__ = [
     "MAX_TODOS",
@@ -262,27 +271,18 @@ class TodoWriteTool(BaseTool):
     #: Progress tracking belongs to execution; plan turns are read-only.
     available_modes = frozenset({MODE_EXECUTE})
 
-    def __init__(
-        self,
-        todo_state: TodoState | None = None,
-        *,
-        scope_policy: FileScopePolicy | None = None,
-    ) -> None:
-        # The default covers definition-time registration, which constructs
-        # with no arguments; a session always passes the state it shares
-        # with the manager.
-        super().__init__(scope_policy=scope_policy)
-        self._todo_state = (
-            todo_state if todo_state is not None else TodoState()
-        )
-
     @property
     def permission(self) -> Permission:
         """Bookkeeping only — never gated."""
         return Permission.READ
 
-    async def execute(self, todos: object) -> ToolResult:
+    async def execute(
+        self, todos: object, *,
+        loop_state: AgentLoopState | None = None,
+    ) -> ToolResult:
         """Validate and store the complete list, returning a short ack."""
+        if loop_state is None:
+            return _no_turn_state(self.name)
         try:
             items = parse_todos(todos)
         except TodoValidationError as exc:
@@ -295,7 +295,7 @@ class TodoWriteTool(BaseTool):
                     "Send the complete corrected list."
                 ),
             )
-        self._todo_state.replace(items)
+        loop_state.todos.replace(items)
         output = (
             "Todo list cleared."
             if not items

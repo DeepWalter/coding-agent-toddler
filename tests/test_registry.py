@@ -3,13 +3,17 @@ decorator, and the definition-time catalog the built-ins decorate into."""
 
 from __future__ import annotations
 
+import inspect
+import subprocess
+import sys
+
 import pytest
 
 from toddler.tools import HIDDEN_TOOL_NAMES, create_default_registry
 from toddler.tools.base import BaseTool, ToolResult
 from toddler.tools.plan import ProposePlanTool
 from toddler.tools.registry import TOOL_CATALOG, ToolRegistry
-from toddler.tools.todo import TodoState, TodoWriteTool
+from toddler.tools.todo import TodoWriteTool
 
 #: Every tool the catalog registers, in registry order.  Spelled out rather
 #: than derived from the catalog: adding a tool without registering it (or
@@ -233,18 +237,6 @@ class TestDefaultRegistry:
         ]
         assert names == BUILTIN_NAMES
 
-    @pytest.mark.asyncio
-    async def test_the_factory_shares_the_passed_todo_state(self):
-        state = TodoState()
-        registry = create_default_registry(todo_state=state)
-        tool = registry.get("todo_write")
-        assert isinstance(tool, TodoWriteTool)
-        result = await tool.execute(
-            todos=[{"content": "shared", "status": "pending"}],
-        )
-        assert result.success
-        assert [item.content for item in state.items] == ["shared"]
-
     def test_each_call_builds_its_own_instances(self):
         first = create_default_registry()
         second = create_default_registry()
@@ -262,3 +254,35 @@ class TestDefaultRegistry:
 
         assert create_default_registry() is not TOOL_CATALOG
         assert TOOL_CATALOG.list_names() == sorted(CATALOG_NAMES)
+
+
+# ---------------------------------------------------------------------------
+# The execution-state contract
+# ---------------------------------------------------------------------------
+
+
+def test_every_catalog_tool_accepts_the_loop_state_keyword():
+    """A tool that acts on the turn receives the turn state uniformly;
+    the signature keeps a future tool from forgetting the contract."""
+    for tool in TOOL_CATALOG.list_all():
+        parameters = inspect.signature(tool.execute).parameters
+        assert "loop_state" in parameters, tool.name
+        loop_state = parameters["loop_state"]
+        assert loop_state.kind is inspect.Parameter.KEYWORD_ONLY, tool.name
+        assert loop_state.default is None, tool.name
+
+
+def test_importing_the_tools_does_not_import_the_agent_package():
+    """``tools`` must not import ``agent`` at runtime — the loop state is
+    a TYPE_CHECKING annotation, and the dependency direction is
+    agent -> tools alone."""
+    result = subprocess.run(
+        [
+            sys.executable, "-c",
+            "import sys; import toddler.tools; "
+            "assert 'toddler.agent' not in sys.modules",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr

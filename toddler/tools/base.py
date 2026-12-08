@@ -163,6 +163,25 @@ class ToolResult:
     metadata: dict = field(default_factory=dict)
 
 
+def _no_turn_state(tool_name: str) -> ToolResult:
+    """The failed result a control tool returns without a turn state.
+
+    A control tool acts on the live turn, so a direct call with no
+    ``loop_state`` — a bare test, a direct executor caller — cannot do
+    its job.  The refusal names the supported path rather than silently
+    doing nothing.
+    """
+    return ToolResult(
+        tool_name=tool_name,
+        success=False,
+        output="",
+        error=(
+            f"{tool_name} acts on the current agent turn, and this call "
+            f"was made without one. Run it through the agent loop."
+        ),
+    )
+
+
 # ---------------------------------------------------------------------------
 # BaseTool ABC
 # ---------------------------------------------------------------------------
@@ -238,6 +257,16 @@ class BaseTool(ABC):
 
         ``kwargs`` is the deserialized JSON Schema properties — e.g.
         ``path="/foo/bar.txt"`` for a ReadFile tool.
+
+        Every concrete tool also accepts a keyword-only
+        ``loop_state: AgentLoopState | None = None`` — the turn context,
+        injected by :meth:`~toddler.agent.tool_manager.ToolManager.execute`.
+        A tool acts on external state (files, shell) or internal state
+        (the turn) or both; the parameter makes that one contract.  Only
+        the control tools (``enter_plan_mode``, ``propose_plan``,
+        ``todo_write``) read or write it, and only they have to handle
+        ``None`` — a direct call with no turn — by returning
+        :func:`_no_turn_state`.  Tools that ignore it are untouched.
         """
         ...
 

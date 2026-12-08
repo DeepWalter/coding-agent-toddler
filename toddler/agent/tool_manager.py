@@ -170,6 +170,11 @@ class ToolManager:
         ordered by ``decision.mutating`` and runs the tool, injecting
         *extra_params* for a paused ask-user call.  An unknown tool is
         answered by the executor's "Unknown tool" result.
+
+        Every call also receives ``loop_state=state`` — the same mutable
+        object the loop holds, so a mode or todo change is visible to
+        the next call.  Tools that do not act on the turn ignore the
+        keyword.
         """
         reason = self.unavailable_reason(call.tool_name, state)
         if reason is not None:
@@ -180,8 +185,10 @@ class ToolManager:
                 output="",
                 error=reason,
             )
+        injected = dict(extra_params or {})
+        injected["loop_state"] = state
         return await self._executor.execute(
             call,
             mutating=decision.mutating,
-            extra_params=extra_params,
+            extra_params=injected,
         )

@@ -5,10 +5,14 @@ from __future__ import annotations
 import asyncio
 import os
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from toddler.tools.base import BaseTool, ToolResult
 from toddler.tools.policy import Permission, display_path
 from toddler.tools.registry import TOOL_CATALOG
+
+if TYPE_CHECKING:
+    from toddler.agent.loop_state import AgentLoopState
 
 # Directories never worth searching — build artifacts, caches, and vendored
 # dependency trees.  Grep passes each one to ``--exclude-dir``, so grep never
@@ -95,6 +99,7 @@ class Grep(BaseTool):
         include: str | None = None,
         max_results: int = 100,
         ignore_case: bool = False,
+        *, loop_state: AgentLoopState | None = None,
     ) -> ToolResult:
         # Searched as the filesystem knows it, named as the caller wrote
         # it.  The two have to be kept apart here: BSD grep — what
@@ -382,6 +387,7 @@ class Glob(BaseTool):
         pattern: str,
         path: str = ".",
         max_results: int = 200,
+        *, loop_state: AgentLoopState | None = None,
     ) -> ToolResult:
         # The matches are printed under this base, so it is named as the
         # caller wrote it; a link still resolves when it is opened.
