@@ -57,18 +57,38 @@ todo persistence.
 
 ## Lifetime model
 
+> **Revision — turn-scoped todo list.**  The ToolManager design
+> (`docs/plans/tool-manager.md`) moved the live `TodoState` into the
+> turn state: `AgentLoopState.todos` is a fresh list per turn, written
+> by `todo_write`, and the session keeps only a display snapshot.  The
+> table below reflects that end state; the sections after it are the
+> earlier shared-object plan and are superseded where they disagree.
+
 | State | Lifetime | Owner / writer |
 |---|---|---|
 | machine mode, `plan_pending` | cross-turn | `SessionManager` (machine) |
-| todo list object | session | `TodoState`, mutated by `todo_write` |
-| todo list contents | turn | reset at every turn start |
+| live todo list | turn | `AgentLoopState.todos`, mutated by `todo_write` |
+| todo display snapshot | session | `SessionManager._todos_snapshot` |
 | `AgentLoopState.mode` | turn | session, at the two transitions |
 | `AgentLoopState.plan_entries` | turn | session, on a successful entry |
 | iteration, tokens, pending approval | run | `AgentLoop` locals |
 
-`AgentLoopState.todos` is a reference to the session's `TodoState`: the
-object outlives the turn so the statically registered `todo_write` tool
-keeps its target, while the contents are reset at every turn start.
+The *object* is turn-scoped; the *values* it exposes have mixed
+lifetimes, and every cross-turn value has a session owner:
+
+- `mode` is the turn's live sub-mode, seeded from the cross-turn intent
+  (the machine today; the session's plan-armed flag after the lifecycle
+  refactor).  The intent is what persists — an open plan or `/plan`
+  survives — not this per-turn field.
+- `permission_mode` (added by the ToolManager design) is a write-through
+  reference to the session's `PermissionManager`; a turn never resets it.
+- `todos` is the turn's live list.  An unfinished list is not carried
+  into the next request; the model regenerates it from the last
+  `todo_write` in the transcript if the user continues.  The session's
+  snapshot is display-only and is cleared at the next turn start.
+- `plan_entries` is turn-only.  A turn that starts in PLAN is seeded
+  with 1 — it has already spent the turn's single plan cycle — so an
+  approved plan cannot re-enter PLAN later in the same turn.
 
 ## 1. Move the state machine into `session/`
 
