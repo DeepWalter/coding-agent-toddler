@@ -26,9 +26,13 @@ from toddler.agent.events import (
     ToolUseStart,
 )
 from toddler.agent.handler import NonStreamHandler, StreamHandler
-from toddler.agent.loop import AgentLoop, _CallEffect
+from toddler.agent.loop import AgentLoop
 from toddler.agent.loop_state import AgentLoopState
-from toddler.agent.tool_manager import ToolDecision, ToolManager
+from toddler.agent.tool_manager import (
+    CallEffect,
+    ToolDecision,
+    ToolManager,
+)
 from toddler.config.settings import Settings
 from toddler.context.manager import ContextManager
 from toddler.llm import (
@@ -1362,7 +1366,7 @@ class TestApprovalChannel:
         assert not result.success
         assert "Internal error" in result.error
         # The policy is not the user: a broken channel does not end turns.
-        assert effect is _CallEffect.CONTINUE
+        assert effect is CallEffect.CONTINUE
 
 
 # ============================================================================
@@ -2528,7 +2532,7 @@ class TestTurnStopping:
             AgentLoopState(mode=MODE_EXECUTE),
         )
         assert not result.success
-        assert effect is _CallEffect.CONTINUE
+        assert effect is CallEffect.CONTINUE
 
 
 class TestDynamicToolSchemas:

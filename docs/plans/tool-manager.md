@@ -1,5 +1,15 @@
 # ToolManager
 
+> **Revision — gated execution moved in.** The per-call outcome now
+> lives here too: `ToolManager.execute_gated(call, state=...,
+> decision=..., verdict=..., answers=..., questions=..., declined=...)`
+> maps an ALLOW/DENY decision and an ASK pause's settled answer to the
+> `ToolResult` and a public `CallEffect` (`CONTINUE` / `DENIED` /
+> `CANCELLED`).  The loop keeps the pause channel, the
+> `ToolCallStart`/`AgentPaused`/`ToolCallEnd` stream, the approve-auto
+> mode flip (it alone sees the chosen row), and the batch-level stop
+> decisions; only the result/effect mapping moved.
+
 > **Revision — lifecycle refactor landed.** The state machine now tracks
 > only the session lifecycle (`SessionStateMachine` / `SessionMode`:
 > IDLE, RUNNING, FINISHED); PLAN/EXECUTE is the turn's own

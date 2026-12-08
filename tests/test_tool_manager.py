@@ -5,7 +5,11 @@ from __future__ import annotations
 import pytest
 
 from toddler.agent.loop_state import AgentLoopState
-from toddler.agent.tool_manager import ToolDecision, ToolManager
+from toddler.agent.tool_manager import (
+    CallEffect,
+    ToolDecision,
+    ToolManager,
+)
 from toddler.tools import create_default_registry
 from toddler.tools.base import (
     MODE_EXECUTE,
@@ -21,6 +25,12 @@ from toddler.tools.policy import (
     Permission,
     PermissionManager,
     PermissionMode,
+)
+from toddler.tools.prompts import (
+    AnswerVerdict,
+    PromptAnswer,
+    Question,
+    QuestionChoice,
 )
 
 
@@ -371,3 +381,159 @@ async def test_an_unknown_tool_gets_the_executors_error():
 
     assert result.success is False
     assert "Unknown tool" in (result.error or "")
+
+
+# ---------------------------------------------------------------------------
+# Gated execution — the decision and the settled answer, in one place
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_gated_allow_runs_the_call():
+    tool = _EchoTool()
+    manager = ToolManager(_registry(tool))
+
+    result, effect = await manager.execute_gated(
+        _call("echo"),
+        state=_state(),
+        decision=ToolDecision(Permission.READ, Decision.ALLOW),
+    )
+
+    assert result.success
+    assert effect is CallEffect.CONTINUE
+    assert tool.ran is True
+
+
+@pytest.mark.asyncio
+async def test_gated_deny_answers_blocked_without_running():
+    tool = _RestrictedTool()
+    manager = ToolManager(_registry(tool))
+
+    result, effect = await manager.execute_gated(
+        _call("restricted"),
+        state=_state(),
+        decision=ToolDecision(Permission.READ, Decision.DENY),
+    )
+
+    assert result.success is False
+    assert "Blocked" in (result.error or "")
+    assert effect is CallEffect.CONTINUE
+    assert tool.ran is False
+
+
+@pytest.mark.asyncio
+async def test_gated_unknown_tool_gets_the_executors_error():
+    result, effect = await ToolManager(_registry()).execute_gated(
+        _call("no_such_tool"),
+        state=_state(),
+        decision=ToolDecision(None, Decision.ALLOW),
+    )
+
+    assert result.success is False
+    assert "Unknown tool" in (result.error or "")
+    assert effect is CallEffect.CONTINUE
+
+
+@pytest.mark.asyncio
+async def test_a_granted_question_pause_runs_with_the_payload():
+    tool = _EchoTool()
+    manager = ToolManager(_registry(tool))
+    question = Question(
+        title="T",
+        content="C",
+        choices=(QuestionChoice("A", "a"),),
+    )
+
+    result, effect = await manager.execute_gated(
+        _call("echo"),
+        state=_state(),
+        decision=ToolDecision(Permission.INTERACT, Decision.ASK),
+        verdict=AnswerVerdict.GRANTED,
+        answers=[PromptAnswer(choice=0)],
+        questions=(question,),
+    )
+
+    assert result.success
+    assert effect is CallEffect.CONTINUE
+    assert tool.seen["answers"] == [PromptAnswer(choice=0)]
+    assert tool.seen["parsed_questions"] == (question,)
+
+
+@pytest.mark.asyncio
+async def test_feedback_refuses_with_the_users_words_and_continues():
+    tool = _EchoTool()
+    manager = ToolManager(_registry(tool))
+
+    result, effect = await manager.execute_gated(
+        _call("echo"),
+        state=_state(),
+        decision=ToolDecision(Permission.INTERACT, Decision.ASK),
+        verdict=AnswerVerdict.FEEDBACK,
+        answers=[PromptAnswer(choice=0, content="use the other file")],
+    )
+
+    assert result.success is False
+    assert "use the other file" in (result.error or "")
+    assert effect is CallEffect.CONTINUE
+    assert tool.ran is False
+
+
+@pytest.mark.asyncio
+async def test_a_denied_answer_denies_the_call():
+    tool = _EchoTool()
+    manager = ToolManager(_registry(tool))
+
+    result, effect = await manager.execute_gated(
+        _call("echo"),
+        state=_state(),
+        decision=ToolDecision(Permission.INTERACT, Decision.ASK),
+        verdict=AnswerVerdict.DENIED,
+        answers=[PromptAnswer(choice=0)],
+    )
+
+    assert result.success is False
+    assert "denied" in (result.error or "").lower()
+    assert effect is CallEffect.DENIED
+    assert tool.ran is False
+
+
+@pytest.mark.asyncio
+async def test_a_declined_pause_cancels_the_turn():
+    tool = _EchoTool()
+    manager = ToolManager(_registry(tool))
+
+    result, effect = await manager.execute_gated(
+        _call("echo"),
+        state=_state(),
+        decision=ToolDecision(Permission.INTERACT, Decision.ASK),
+        declined=True,
+    )
+
+    assert result.success is False
+    assert "cancelled" in (result.error or "").lower()
+    assert effect is CallEffect.CANCELLED
+    assert tool.ran is False
+
+
+@pytest.mark.asyncio
+async def test_a_declined_question_pause_keeps_the_questions():
+    tool = _EchoTool()
+    manager = ToolManager(_registry(tool))
+    question = Question(
+        title="T",
+        content="C",
+        choices=(QuestionChoice("A", "a"),),
+    )
+
+    result, effect = await manager.execute_gated(
+        _call("echo"),
+        state=_state(),
+        decision=ToolDecision(Permission.INTERACT, Decision.ASK),
+        questions=(question,),
+        declined=True,
+    )
+
+    assert effect is CallEffect.CANCELLED
+    assert result.metadata["declined"] is True
+    assert result.metadata["questions"] == [question.to_dict()]
+    assert tool.ran is False

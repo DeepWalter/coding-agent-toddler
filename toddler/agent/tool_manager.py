@@ -11,22 +11,45 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from enum import Enum
 from typing import Any
 
 from toddler.agent.loop_state import AgentLoopState
 from toddler.agent.tool_availability import ToolAvailabilityPolicy
 from toddler.tools.base import BaseTool, ToolCall, ToolResult
 from toddler.tools.executor import CheckpointCallback, ToolExecutor
-from toddler.tools.policy import Decision, Permission
-from toddler.tools.prompts import ToolCallPrompt
+from toddler.tools.policy import Decision, Permission, blocked_message
+from toddler.tools.prompts import (
+    AnswerVerdict,
+    PromptAnswer,
+    Question,
+    ToolCallPrompt,
+)
 from toddler.tools.registry import ToolRegistry
 
 __all__ = [
+    "CallEffect",
     "ToolDecision",
     "ToolManager",
 ]
 
 logger = logging.getLogger(__name__)
+
+
+class CallEffect(Enum):
+    """What one call's outcome means for the rest of the turn.
+
+    ``CONTINUE`` covers everything that does not end the turn — a call
+    that ran, one refused by policy, one the model must fix, a feedback
+    redirect, and answers to a question.  ``DENIED`` is the user saying
+    no to this call at the gate; the turn continues unless every call in
+    the message ends this way.  ``CANCELLED`` is the user pulling the
+    pause itself, which ends the turn immediately.
+    """
+
+    CONTINUE = "continue"
+    DENIED = "denied"
+    CANCELLED = "cancelled"
 
 
 @dataclass(frozen=True)
@@ -192,3 +215,154 @@ class ToolManager:
             mutating=decision.mutating,
             extra_params=injected,
         )
+
+    async def execute_gated(
+        self,
+        call: ToolCall,
+        *,
+        state: AgentLoopState,
+        decision: ToolDecision,
+        verdict: AnswerVerdict | None = None,
+        answers: list[PromptAnswer] | None = None,
+        questions: tuple[Question, ...] | None = None,
+        declined: bool = False,
+    ) -> tuple[ToolResult, CallEffect]:
+        """Produce *call*'s result and what it means for the turn.
+
+        This is the whole per-call outcome under *decision*:
+
+        - an unknown tool answers with the executor's "Unknown tool";
+        - ``DENY`` answers with the blocked-policy message — the call
+          never runs;
+        - ``ALLOW`` runs it;
+        - ``ASK`` expects the caller to have paused and settled the
+          answer, and passes the recorded *verdict* with the pause's
+          *answers* and *questions*.  ``GRANTED`` runs the call
+          (injecting the ask-user payload), ``FEEDBACK`` refuses it with
+          the user's words, ``DENIED`` refuses it, and *declined* — a
+          cancelled pause — ends the turn.
+
+        The caller keeps the pause channel and the events; this method
+        only reads the answer that settled them.
+        """
+        tool = self._registry.get(call.tool_name)
+        if tool is None:
+            return ToolResult(
+                tool_id=call.tool_id,
+                tool_name=call.tool_name,
+                success=False,
+                output="",
+                error=f"Unknown tool: '{call.tool_name}'",
+            ), CallEffect.CONTINUE
+
+        if decision.decision is Decision.DENY:
+            logger.warning("Blocked restricted call: %s", call.tool_name)
+            return ToolResult(
+                tool_id=call.tool_id,
+                tool_name=call.tool_name,
+                success=False,
+                output="",
+                error=blocked_message(tool, call.parameters),
+            ), CallEffect.CONTINUE
+
+        # Nothing to ask — go straight to execution.
+        if decision.decision is Decision.ALLOW:
+            return await self.execute(
+                call, state=state, decision=decision,
+            ), CallEffect.CONTINUE
+
+        # ASK — the pause has settled.  A declined pause is not a
+        # denial: the user withdrew the question itself, so the turn
+        # ends.  A granted question pause runs with the questions the
+        # gate parsed and the answers injected, so the tool formats the
+        # result.
+        if declined:
+            return _declined_result(call, questions), CallEffect.CANCELLED
+
+        if verdict is AnswerVerdict.GRANTED:
+            extra_params = (
+                {"answers": answers, "parsed_questions": questions}
+                if questions is not None
+                else None
+            )
+            return await self.execute(
+                call,
+                state=state,
+                decision=decision,
+                extra_params=extra_params,
+            ), CallEffect.CONTINUE
+
+        # A granted answer ran above and an invalid one never settles,
+        # so the recorded verdict here is FEEDBACK or DENIED.
+        if verdict is AnswerVerdict.FEEDBACK:
+            return _feedback_result(call, answers), CallEffect.CONTINUE
+
+        return _denied_result(call), CallEffect.DENIED
+
+
+def _declined_result(
+    call: ToolCall, questions: tuple[Question, ...] | None,
+) -> ToolResult:
+    """The outcome of a pause the user cancelled.
+
+    A cancelled question pause still answers with the questions it
+    asked — the durable Q&A record — even though the tool never ran.
+    """
+    if questions is not None:
+        return ToolResult(
+            tool_id=call.tool_id,
+            tool_name=call.tool_name,
+            success=False,
+            output="",
+            error=(
+                "The user cancelled these questions. No answers "
+                "were given; they will decide what to do next."
+            ),
+            metadata={
+                "questions": [q.to_dict() for q in questions],
+                "declined": True,
+            },
+        )
+    return ToolResult(
+        tool_id=call.tool_id,
+        tool_name=call.tool_name,
+        success=False,
+        output="",
+        error=(
+            "The user cancelled this tool call. It was not executed."
+        ),
+    )
+
+
+def _feedback_result(
+    call: ToolCall, answers: list[PromptAnswer] | None,
+) -> ToolResult:
+    """A feedback row refuses the call but keeps the turn going — the
+    user's words are the correction the model should act on."""
+    error = "The user did not approve this call; it was not executed."
+    content = (
+        answers[0].content
+        if answers and answers[0].content
+        else None
+    )
+    if content:
+        error += f" They asked you to change it: {content}"
+    return ToolResult(
+        tool_id=call.tool_id,
+        tool_name=call.tool_name,
+        success=False,
+        output="",
+        error=error,
+    )
+
+
+def _denied_result(call: ToolCall) -> ToolResult:
+    """A denial refuses the call; the caller decides from the batch
+    whether the turn survives."""
+    return ToolResult(
+        tool_id=call.tool_id,
+        tool_name=call.tool_name,
+        success=False,
+        output="",
+        error="User denied permission to execute this tool.",
+    )

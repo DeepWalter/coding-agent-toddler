@@ -19,7 +19,6 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import aclosing
 from dataclasses import dataclass, field
-from enum import Enum
 from typing import TYPE_CHECKING
 
 from toddler.agent.events import (
@@ -35,11 +34,11 @@ from toddler.agent.events import (
 from toddler.agent.handler import create_handler
 from toddler.agent.loop_state import AgentLoopState
 from toddler.agent.stop_conditions import StopConditionChecker
-from toddler.agent.tool_manager import ToolDecision, ToolManager
+from toddler.agent.tool_manager import CallEffect, ToolDecision, ToolManager
 from toddler.config.models import TurnConfig
 from toddler.llm import Message, MessageBlock, TokenUsage
 from toddler.tools.base import MODE_EXECUTE, ToolCall, ToolResult
-from toddler.tools.policy import Decision, PermissionMode, blocked_message
+from toddler.tools.policy import Decision, PermissionMode
 from toddler.tools.prompts import (
     DEFAULT_SINGLE_CHOICES,
     AnswerVerdict,
@@ -153,22 +152,6 @@ class _PendingApproval:
         self.event.set()
 
 
-class _CallEffect(Enum):
-    """What one call's outcome means for the rest of the turn.
-
-    ``CONTINUE`` covers everything that does not end the turn — a call
-    that ran, one refused by policy, one the model must fix, a feedback
-    redirect, and answers to a question.  ``DENIED`` is the user saying
-    no to this call at the gate; the turn continues unless every call in
-    the message ends this way.  ``CANCELLED`` is the user pulling the
-    pause itself, which ends the turn immediately.
-    """
-
-    CONTINUE = "continue"
-    DENIED = "denied"
-    CANCELLED = "cancelled"
-
-
 @dataclass
 class _BatchOutcome:
     """What one assistant message's tool calls mean for the turn.
@@ -180,7 +163,7 @@ class _BatchOutcome:
     refusal — keeps the turn running.
     """
 
-    effects: list[_CallEffect] = field(default_factory=list)
+    effects: list[CallEffect] = field(default_factory=list)
     cancelled: bool = False
     cancelled_tool_id: str = ""
     cancelled_tool_name: str = ""
@@ -189,7 +172,7 @@ class _BatchOutcome:
     def all_denied(self) -> bool:
         """Whether every call in the message was denied by the user."""
         return bool(self.effects) and all(
-            effect is _CallEffect.DENIED for effect in self.effects
+            effect is CallEffect.DENIED for effect in self.effects
         )
 
 
@@ -605,7 +588,7 @@ class AgentLoop:
                 call.tool_name, state,
             )
             result: ToolResult
-            effect: _CallEffect
+            effect: CallEffect
             if reason is not None:
                 result = ToolResult(
                     tool_id=call.tool_id,
@@ -614,7 +597,7 @@ class AgentLoop:
                     output="",
                     error=reason,
                 )
-                effect = _CallEffect.CONTINUE
+                effect = CallEffect.CONTINUE
             else:
                 # --- permission gating ---
                 # The decision is reached once here and handed to the
@@ -652,7 +635,7 @@ class AgentLoop:
                                 "Fix the arguments and call it again."
                             ),
                         )
-                        effect = _CallEffect.CONTINUE
+                        effect = CallEffect.CONTINUE
                     else:
                         pending = _PendingApproval(
                             call.tool_id, prompt.choices,
@@ -702,7 +685,7 @@ class AgentLoop:
             )
             batch.effects.append(effect)
 
-            if effect is not _CallEffect.CANCELLED:
+            if effect is not CallEffect.CANCELLED:
                 continue
 
             # The user cancelled this pause: nothing after it runs.  The
@@ -747,67 +730,31 @@ class AgentLoop:
         call: ToolCall,
         decision: ToolDecision,
         state: AgentLoopState,
-    ) -> tuple[ToolResult, _CallEffect]:
-        """Execute *call* under *decision* and say what it means for the turn.
+    ) -> tuple[ToolResult, CallEffect]:
+        """Wait for the pause (if any), then let the manager answer.
 
         For :attr:`Decision.ASK` the caller (the ``run()`` loop body) has
         already opened a :class:`_PendingApproval` and yielded
         :class:`AgentPaused`, so this method blocks on that channel until
-        the user answers it.  An ordinary call is answered with one
-        :class:`PromptAnswer` whose row's level decides the outcome; an
-        ask-user call with one answer per question.  An answered ask is
-        then run through the executor exactly like an approved call, with
-        the answers and the questions the gate already parsed injected
-        as ``extra_params``.  A cancelled ask does not run: its result is
-        built from those parsed questions like a refusal's.
-        :attr:`Decision.ALLOW` passes straight through, and
-        :attr:`Decision.DENY` never runs at all — it is the policy
-        answering, not a question left open.
+        the user answers it.  The settled answer is handed to
+        :meth:`ToolManager.execute_gated`, which owns what the decision
+        and the answer mean for the call.  The loop keeps the channel: a
+        front-end answers on a task of its own, and the loop has usually
+        resumed and be waiting here by then — so taking the channel off
+        the loop first would drop exactly those answers.
 
-        The row's level — never its title, and never whether the answer
-        carries text — decides a single gate: ``APPROVE`` runs the call,
-        ``FEEDBACK`` returns the user's words for the model to act on,
-        and ``DENY`` refuses it.  A declined pause is a cancellation, not
-        a denial.  Policy refusals continue the turn: the user did not
-        speak.
-
-        A call that does reach the executor takes the decision's own answer
-        about whether it mutates: that is what orders the checkpoint.
+        "Approve and run automatic" is applied here, after the call
+        succeeds: the loop is the only layer that sees which row was
+        chosen.  The call runs under the old mode; the switch applies to
+        the calls after it.
         """
-        # Unknown tool — produce error result directly.
-        tool = self._tools.get(call.tool_name)
-        if tool is None:
-            return ToolResult(
-                tool_id=call.tool_id,
-                tool_name=call.tool_name,
-                success=False,
-                output="",
-                error=f"Unknown tool: '{call.tool_name}'",
-            ), _CallEffect.CONTINUE
-
-        if decision.decision is Decision.DENY:
-            logger.warning(
-                "Blocked restricted call: %s", call.tool_name
-            )
-            return ToolResult(
-                tool_id=call.tool_id,
-                tool_name=call.tool_name,
-                success=False,
-                output="",
-                error=blocked_message(tool, call.parameters),
-            ), _CallEffect.CONTINUE
-
-        # Nothing to ask — go straight to execution.
-        if decision.decision is Decision.ALLOW:
-            return await self._tools.execute(
+        if decision.decision is not Decision.ASK:
+            return await self._tools.execute_gated(
                 call, state=state, decision=decision,
-            ), _CallEffect.CONTINUE
+            )
 
         # The channel the pause opened.  It stays on the loop until the
-        # answer has arrived: a front-end answers on a task of its own,
-        # and the loop has usually resumed and be waiting here by then —
-        # so taking it off the loop first would drop exactly the answers
-        # that come from anywhere but the caller's own thread of control.
+        # answer has arrived.
         pending = self._pending
         if pending is None:
             # Only reachable if a pause was never yielded for this call:
@@ -824,7 +771,7 @@ class AgentLoop:
                     "Internal error: this call was gated but never asked "
                     "about. It was not executed — nothing was approved."
                 ),
-            ), _CallEffect.CONTINUE
+            ), CallEffect.CONTINUE
 
         try:
             await pending.event.wait()
@@ -835,110 +782,20 @@ class AgentLoop:
             if self._pending is pending:
                 self._pending = None
 
-        # Only a granted answer runs the call.  An answered question
-        # pause is granted too: it runs with the questions the gate
-        # parsed and the answers injected, so the tool formats the
-        # result.  A cancelled question never runs — _refusal builds its
-        # result from the questions.  A cancellation ends the turn; the
-        # caller reads that from the returned effect.
-        if pending.meaning is AnswerVerdict.GRANTED:
-            questions = pending.questions
-            if questions is not None:
-                extra_params = {
-                    "answers": pending.answers,
-                    "parsed_questions": questions,
-                }
-            else:
-                extra_params = None
-            result = await self._tools.execute(
-                call,
-                state=state,
-                decision=decision,
-                extra_params=extra_params,
-            )
-            # "Approve and run automatic" is gate-wide, not a plan-tool
-            # behaviour: the loop is the only layer that sees which row
-            # was chosen.  The call runs under the old mode; the switch
-            # applies to the calls after it.  A failed call (a malformed
-            # plan) does not change gating.
-            chosen = pending.chosen_row
-            if (
-                result.success
-                and chosen is not None
-                and chosen.level is ChoiceLevel.APPROVE_AUTO
-            ):
-                state.permission_mode = PermissionMode.AUTO
-            return result, _CallEffect.CONTINUE
-
-        return self._refusal(call, pending)
-
-    def _refusal(
-        self, call: ToolCall, pending: _PendingApproval,
-    ) -> tuple[ToolResult, _CallEffect]:
-        """The outcome of a paused call that will not run.
-
-        A cancelled pause (Escape, a dismissed card) is not a denial:
-        the user withdrew the question itself, so the whole turn ends.
-        A cancelled question pause still answers with the questions it
-        asked — the durable Q&A record — even though the tool never ran.
-        A feedback row refuses the call but keeps the turn going — the
-        user's words are the correction the model should act on.  A
-        denial refuses the call and lets the caller decide from the
-        batch whether the turn survives.
-        """
-        if pending.declined:
-            # A cancelled question pause never ran the tool, so its
-            # result is built here from the questions the gate parsed,
-            # keeping the durable Q&A record.
-            questions = pending.questions
-            if questions is not None:
-                return ToolResult(
-                    tool_id=call.tool_id,
-                    tool_name=call.tool_name,
-                    success=False,
-                    output="",
-                    error=(
-                        "The user cancelled these questions. No answers "
-                        "were given; they will decide what to do next."
-                    ),
-                    metadata={
-                        "questions": [q.to_dict() for q in questions],
-                        "declined": True,
-                    },
-                ), _CallEffect.CANCELLED
-            return ToolResult(
-                tool_id=call.tool_id,
-                tool_name=call.tool_name,
-                success=False,
-                output="",
-                error=(
-                    "The user cancelled this tool call. It was not executed."
-                ),
-            ), _CallEffect.CANCELLED
-
-        # A granted answer ran above and an invalid one never settles,
-        # so the recorded verdict here is FEEDBACK or DENIED.
-        if pending.meaning is AnswerVerdict.FEEDBACK:
-            error = "The user did not approve this call; it was not executed."
-            content = (
-                pending.answers[0].content
-                if pending.answers and pending.answers[0].content
-                else None
-            )
-            if content:
-                error += f" They asked you to change it: {content}"
-            return ToolResult(
-                tool_id=call.tool_id,
-                tool_name=call.tool_name,
-                success=False,
-                output="",
-                error=error,
-            ), _CallEffect.CONTINUE
-
-        return ToolResult(
-            tool_id=call.tool_id,
-            tool_name=call.tool_name,
-            success=False,
-            output="",
-            error="User denied permission to execute this tool.",
-        ), _CallEffect.DENIED
+        result, effect = await self._tools.execute_gated(
+            call,
+            state=state,
+            decision=decision,
+            verdict=pending.meaning,
+            answers=pending.answers,
+            questions=pending.questions,
+            declined=pending.declined,
+        )
+        chosen = pending.chosen_row
+        if (
+            result.success
+            and chosen is not None
+            and chosen.level is ChoiceLevel.APPROVE_AUTO
+        ):
+            state.permission_mode = PermissionMode.AUTO
+        return result, effect
