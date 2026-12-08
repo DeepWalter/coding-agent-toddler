@@ -146,7 +146,7 @@ nextTick(focusChoice)
           type="button"
           class="btn"
           :class="{
-            primary: row.level === 'approve',
+            primary: row.level === 'approve' || row.level === 'approve_auto',
             danger: row.level === 'deny',
           }"
           :data-level="row.level"

@@ -81,11 +81,12 @@ def test_the_prompt_carries_the_plan_as_markdown():
     assert prompt.content == "# Plan\n\nDo it."
     assert prompt.content_format == "markdown"
     assert prompt.description == "Fix auth"
-    # The plan asks the same question every ordinary gate does — no
-    # plan-specific rows.
+    # The plan offers the ordinary decision plus the run-automatic
+    # approval; the loop applies the gating change after success.
     assert prompt.choices.type is ChoiceType.SINGLE
     assert [row.level for row in prompt.choices.data] == [
         ChoiceLevel.APPROVE,
+        ChoiceLevel.APPROVE_AUTO,
         ChoiceLevel.DENY,
         ChoiceLevel.FEEDBACK,
     ]

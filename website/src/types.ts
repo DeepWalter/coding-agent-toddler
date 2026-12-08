@@ -92,8 +92,9 @@ export interface ReplayMessage {
 
 /** What picking a gate row means — the server's `ChoiceLevel`.  The
  *  level, not the title, decides the answer, so a tool may word its rows
- *  for its own call. */
-export type ChoiceLevel = 'approve' | 'deny' | 'feedback'
+ *  for its own call.  `approve_auto` runs the call and switches gating to
+ *  automatic afterwards. */
+export type ChoiceLevel = 'approve' | 'approve_auto' | 'deny' | 'feedback'
 
 /** One row of a single-choice gate: the title it shows, what it does. */
 export interface PromptChoice {

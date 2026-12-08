@@ -287,8 +287,8 @@ class TestSessionManagerPlanWorkflow:
         return events, None
 
     async def _answer(self, session_mgr, paused, choice: int, text=None):
-        """Answer the plan's gate with *choice* (0 approve, 1 deny,
-        2 feedback)."""
+        """Answer the plan's gate with *choice* (0 approve, 1 approve and
+        run automatic, 2 deny, 3 feedback)."""
         return session_mgr.agent.answer_tool_call(
             paused.tool_id,
             [PromptAnswer(choice=choice, content=text)],
@@ -314,7 +314,7 @@ class TestSessionManagerPlanWorkflow:
         assert paused.prompt.content == "## Mock Plan\n\n1. Do the thing."
         assert paused.prompt.content_format == "markdown"
         assert paused.prompt.description == "Mock Plan"
-        assert len(paused.prompt.choices.data) == 3
+        assert len(paused.prompt.choices.data) == 4
         # The proposal is a tool call in the same run — no tool-less
         # proposal request follows it.  Every tool is registered even in
         # PLAN: the serialized list is part of the cached prefix.
@@ -366,6 +366,58 @@ class TestSessionManagerPlanWorkflow:
         assert "<system-reminder>" not in _request_text(second_request)
 
     @pytest.mark.asyncio
+    async def test_approve_and_run_automatic_switches_gating(
+        self, tmp_path,
+    ):
+        """The auto approval flips the session to AUTO, so the write
+        behind the plan does not pause."""
+        from toddler.config.settings import Settings
+        from toddler.session.database import SQLiteDatabase
+        from toddler.session.manager import SessionManager
+        from toddler.session.storage import StorageManager
+
+        db = SQLiteDatabase(tmp_path / "auto.db")
+        db.open()
+        llm = MockPlanLLMProvider([
+            _proposal(),
+            tool_use_response(
+                "write_file",
+                {
+                    "file_path": str(tmp_path / "out.txt"),
+                    "content": "done",
+                },
+                tool_id="write-1",
+            ),
+            text_response("Done."),
+        ])
+        mgr = SessionManager(
+            settings=Settings(
+                session_dir=tmp_path, streaming_enabled=False,
+            ),
+            storage_manager=StorageManager(db),
+            llm=llm,
+            repo_root=tmp_path,
+        )
+        await mgr.resolve()
+
+        gen = mgr.process_turn("write a file", force_plan=True)
+        _, paused = await self._until_paused(gen)
+        assert paused is not None
+        # Row 1 is "Approve and run automatic".
+        assert await self._answer(mgr, paused, 1) is True
+        events = await self._collect(gen)
+
+        assert mgr.permission_mode is PermissionMode.AUTO
+        assert not [e for e in events if isinstance(e, AgentPaused)]
+        ends = [
+            e for e in events
+            if isinstance(e, ToolCallEnd) and e.tool_name == "write_file"
+        ]
+        assert len(ends) == 1
+        assert ends[0].result is not None and ends[0].result.success
+        assert (tmp_path / "out.txt").read_text() == "done"
+
+    @pytest.mark.asyncio
     async def test_the_title_rides_only_the_first_request(
         self, session_mgr, llm,
     ):
@@ -394,7 +446,7 @@ class TestSessionManagerPlanWorkflow:
         gen = session_mgr.process_turn("refactor the database layer", force_plan=True)
         _, paused = await self._until_paused(gen)
         assert await self._answer(session_mgr, paused, 0) is True
-        assert await self._answer(session_mgr, paused, 1) is False
+        assert await self._answer(session_mgr, paused, 2) is False
         remaining = await self._collect(gen)
         assert len([e for e in remaining if isinstance(e, AgentFinished)]) == 1
 
@@ -403,7 +455,7 @@ class TestSessionManagerPlanWorkflow:
         llm._sequence = [_proposal()]
         gen = session_mgr.process_turn("refactor the database layer", force_plan=True)
         _, paused = await self._until_paused(gen)
-        assert await self._answer(session_mgr, paused, 1) is True
+        assert await self._answer(session_mgr, paused, 2) is True
         remaining = await self._collect(gen)
         finished = [e for e in remaining if isinstance(e, AgentFinished)]
         assert len(finished) == 1
@@ -425,7 +477,7 @@ class TestSessionManagerPlanWorkflow:
             "refactor the database layer", force_plan=True,
         )
         _, paused = await self._until_paused(gen)
-        assert await self._answer(session_mgr, paused, 1) is True
+        assert await self._answer(session_mgr, paused, 2) is True
         await self._collect(gen)
 
         # No force_plan: the open plan resumes and re-proposes.
@@ -459,7 +511,7 @@ class TestSessionManagerPlanWorkflow:
             "refactor the database layer", force_plan=True,
         )
         _, paused = await self._until_paused(gen)
-        assert await self._answer(session_mgr, paused, 1) is True
+        assert await self._answer(session_mgr, paused, 2) is True
         await self._collect(gen)
         assert session_mgr.state_machine.is_plan
 
@@ -487,7 +539,7 @@ class TestSessionManagerPlanWorkflow:
             "refactor the database layer", force_plan=True,
         )
         _, paused = await self._until_paused(gen)
-        assert await self._answer(session_mgr, paused, 1) is True
+        assert await self._answer(session_mgr, paused, 2) is True
         await self._collect(gen)
         assert session_mgr.state_machine.is_plan
 
@@ -504,7 +556,7 @@ class TestSessionManagerPlanWorkflow:
         gen = session_mgr.process_turn("refactor the database layer", force_plan=True)
         _, paused = await self._until_paused(gen)
         assert await self._answer(
-            session_mgr, paused, 2, "avoid sqlite",
+            session_mgr, paused, 3, "avoid sqlite",
         ) is True
 
         revised = None
@@ -538,7 +590,7 @@ class TestSessionManagerPlanWorkflow:
         gen = session_mgr.process_turn("refactor the database layer", force_plan=True)
         _, paused = await self._until_paused(gen)
         assert await self._answer(
-            session_mgr, paused, 2, "try again",
+            session_mgr, paused, 3, "try again",
         ) is True
         assert await self._answer(session_mgr, paused, 0) is False
 
@@ -1348,7 +1400,7 @@ class TestCLIAppPlanApproval:
         """The deny row refuses the call and ends the turn."""
         llm._sequence = [_proposal()]
         renderer = await self._run_plan_turn(
-            cli, ConfirmResult(decision="deny", choice_index=1),
+            cli, ConfirmResult(decision="deny", choice_index=2),
         )
 
         assert llm.call_count == 1
@@ -1372,7 +1424,7 @@ class TestCLIAppPlanApproval:
             cli,
             ConfirmResult(
                 decision="feedback", feedback="avoid sqlite",
-                choice_index=2,
+                choice_index=3,
             ),
             ConfirmResult(decision="approve", choice_index=0),
         )

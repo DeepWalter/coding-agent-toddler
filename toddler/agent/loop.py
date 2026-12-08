@@ -39,12 +39,14 @@ from toddler.agent.tool_manager import ToolDecision, ToolManager
 from toddler.config.models import TurnConfig
 from toddler.llm import Message, MessageBlock, TokenUsage
 from toddler.tools.base import MODE_EXECUTE, ToolCall, ToolResult
-from toddler.tools.policy import Decision, blocked_message
+from toddler.tools.policy import Decision, PermissionMode, blocked_message
 from toddler.tools.prompts import (
     DEFAULT_SINGLE_CHOICES,
     AnswerVerdict,
+    ChoiceLevel,
     ChoiceType,
     PromptAnswer,
+    PromptChoice,
     PromptChoices,
     Question,
 )
@@ -118,6 +120,17 @@ class _PendingApproval:
         """The questions, when this is a question pause; else ``None``."""
         if self.choices.type is ChoiceType.QUESTION:
             return self.choices.data  # type: ignore[return-value]
+        return None
+
+    @property
+    def chosen_row(self) -> PromptChoice | None:
+        """The row the answer selected, for a single-choice pause."""
+        if self.choices.type is not ChoiceType.SINGLE or not self.answers:
+            return None
+        rows = self.choices.data
+        index = self.answers[0].choice
+        if 0 <= index < len(rows):
+            return rows[index]  # type: ignore[return-value]
         return None
 
     @property
@@ -843,6 +856,18 @@ class AgentLoop:
                 decision=decision,
                 extra_params=extra_params,
             )
+            # "Approve and run automatic" is gate-wide, not a plan-tool
+            # behaviour: the loop is the only layer that sees which row
+            # was chosen.  The call runs under the old mode; the switch
+            # applies to the calls after it.  A failed call (a malformed
+            # plan) does not change gating.
+            chosen = pending.chosen_row
+            if (
+                result.success
+                and chosen is not None
+                and chosen.level is ChoiceLevel.APPROVE_AUTO
+            ):
+                state.permission_mode = PermissionMode.AUTO
             return result, _CallEffect.CONTINUE
 
         return self._refusal(call, pending)

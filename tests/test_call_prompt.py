@@ -320,6 +320,22 @@ class TestAnswerVerdict:
         assert gate.verdict([PromptAnswer(choice=1)]) is AnswerVerdict.DENIED
         assert gate.verdict([PromptAnswer(choice=2)]) is AnswerVerdict.FEEDBACK
 
+    def test_approve_auto_grants_like_approve(self):
+        """The run-automatic row runs the call too; only the loop's
+        after-success step distinguishes it."""
+        gate = PromptChoices(
+            type=ChoiceType.SINGLE,
+            data=(
+                PromptChoice("Approve", ChoiceLevel.APPROVE),
+                PromptChoice(
+                    "Approve and run automatic",
+                    ChoiceLevel.APPROVE_AUTO,
+                ),
+                PromptChoice("Deny", ChoiceLevel.DENY),
+            ),
+        )
+        assert gate.verdict([PromptAnswer(choice=1)]) is AnswerVerdict.GRANTED
+
     def test_feedback_is_feedback_with_or_without_words(self):
         """The row's level, not the text on the answer, makes it a
         redirect — an empty feedback box is still a feedback row."""

@@ -976,9 +976,10 @@ class TestPlanFlow:
             assert prompt["description"] == "Refactor thing"
             assert prompt["content"].startswith("## Plan: Refactor thing")
             assert prompt["content_format"] == "markdown"
-            # The plan asks with the ordinary gate rows.
+            # The plan asks with the ordinary gate rows plus the
+            # run-automatic approval.
             assert [row["level"] for row in prompt["choices"]["data"]] == [
-                "approve", "deny", "feedback",
+                "approve", "approve_auto", "deny", "feedback",
             ]
 
             ws.send_json({
@@ -996,6 +997,46 @@ class TestPlanFlow:
             # Execution phase runs the approved plan.
             finished = _wait_for(ws, "agent_finished")
             assert finished["reason"] == "LLM finished its turn."
+
+    def test_plan_approve_auto_switches_gating(self, tmp_path):
+        """Answering the auto row flips the session to AUTO, and the
+        next session_info frame carries it."""
+        llm = make_mock_llm(
+            propose_plan_response(_plan()),
+            text_response("Executing plan."),
+        )
+        app = _app(tmp_path, llm)
+        with TestClient(app) as client, client.websocket_connect("/ws") as ws:
+            ws.receive_json()  # hello
+            ws.send_json({
+                "cmd": "turn",
+                "input": "refactor thing",
+                "force_plan": True,
+            })
+            paused = _wait_for(ws, "agent_paused")
+            levels = [
+                row["level"] for row in paused["prompt"]["choices"]["data"]
+            ]
+            auto_index = levels.index("approve_auto")
+
+            ws.send_json({
+                "cmd": "answer_tool",
+                "tool_id": "plan-1",
+                "answers": [{"choice": auto_index}],
+            })
+            ack = _wait_for(ws, "ack")
+            assert ack["accepted"] is True
+
+            for _ in range(10):
+                info = _wait_for(ws, "session_info")
+                if info["session"]["permission_mode"] == "auto":
+                    break
+            else:
+                raise AssertionError("no AUTO session_info")
+            _wait_for(ws, "agent_finished")
+
+            mgr = client.app.state.web.session_mgr
+            assert mgr.permission_mode.value == "auto"
 
     def test_forced_plan_turn_broadcasts_plan_mode_state(self, tmp_path):
         """A plan turn pushes session_info so the frontend's badge/pill
@@ -1132,7 +1173,7 @@ class TestPlanFlow:
             ws.send_json({
                 "cmd": "answer_tool",
                 "tool_id": "plan-1",
-                "answers": [{"choice": 1}],
+                "answers": [{"choice": 2}],
             })
             finished = _wait_for(ws, "agent_finished")
             assert finished["reason"] == "Plan rejected by user."
@@ -1166,7 +1207,7 @@ class TestPlanFlow:
             ws.send_json({
                 "cmd": "answer_tool",
                 "tool_id": "plan-1",
-                "answers": [{"choice": 1}],
+                "answers": [{"choice": 2}],
             })
             _wait_for(ws, "agent_finished")
 
@@ -1315,7 +1356,7 @@ class TestPlanFlow:
             ws.send_json({
                 "cmd": "answer_tool",
                 "tool_id": "plan-1",
-                "answers": [{"choice": 1}],
+                "answers": [{"choice": 2}],
             })
             ack = _wait_for(ws, "ack")
             assert ack == {
@@ -1505,7 +1546,7 @@ class TestSessionManagement:
             ws.send_json({
                 "cmd": "answer_tool",
                 "tool_id": "plan-1",
-                "answers": [{"choice": 1}],
+                "answers": [{"choice": 2}],
             })
             _wait_for(ws, "agent_finished")
 
@@ -1577,7 +1618,7 @@ class TestSessionManagement:
             ws.send_json({
                 "cmd": "answer_tool",
                 "tool_id": "plan-1",
-                "answers": [{"choice": 1}],
+                "answers": [{"choice": 2}],
             })
             _wait_for(ws, "agent_finished")
 
@@ -1842,7 +1883,7 @@ class TestSlashCommands:
             ws.send_json({
                 "cmd": "answer_tool",
                 "tool_id": "plan-1",
-                "answers": [{"choice": 1}],
+                "answers": [{"choice": 2}],
             })
             _wait_for(ws, "agent_finished")
 
@@ -2203,7 +2244,7 @@ class TestSimpleCommands:
             ws.send_json({
                 "cmd": "answer_tool",
                 "tool_id": "plan-1",
-                "answers": [{"choice": 1}],
+                "answers": [{"choice": 2}],
             })
             _wait_for(ws, "agent_finished")
 

@@ -859,6 +859,105 @@ class TestPermissionMode:
         assert len(paused) == 1  # WRITE pauses (MANUAL default)
 
 
+class AutoApproveGateTool(WriteTool):
+    """A WRITE gate offering the run-automatic approval."""
+
+    name = "auto_gate"
+    should_fail = False
+
+    def _prompt_choices(self, **kwargs) -> PromptChoices:  # noqa: ARG002
+        return PromptChoices(
+            type=ChoiceType.SINGLE,
+            data=(
+                PromptChoice("Approve", ChoiceLevel.APPROVE),
+                PromptChoice(
+                    "Approve and run automatic",
+                    ChoiceLevel.APPROVE_AUTO,
+                ),
+                PromptChoice("Deny", ChoiceLevel.DENY),
+            ),
+        )
+
+    async def execute(self, **kwargs) -> ToolResult:
+        if self.should_fail:
+            return ToolResult(
+                tool_name=self.name, success=False, output="",
+                error="Simulated failure",
+            )
+        return await super().execute(**kwargs)
+
+
+class TestApproveAndRunAutomatic:
+    """The gate-wide AUTO choice is applied by the loop after success."""
+
+    @staticmethod
+    def _loop(tool, responses, settings, conv_ctx) -> AgentLoop:
+        registry = ToolRegistry()
+        registry.register(tool)
+        return AgentLoop(
+            MockLLMProvider(responses=responses),
+            ToolManager(registry),
+            settings,
+            context=conv_ctx,
+        )
+
+    @staticmethod
+    def _responses() -> list:
+        return [
+            _make_llm_response(
+                tool_blocks=[
+                    _make_tool_use_block(
+                        "c1", "auto_gate", {"content": "x"},
+                    ),
+                ],
+                stop_reason="tool_use",
+            ),
+            _make_llm_response(text="Done", stop_reason="end_turn"),
+        ]
+
+    @staticmethod
+    async def _run(loop, state) -> list:
+        events = []
+        async for event in loop.run(
+            "Write", config=TEST_TURN_CONFIG, state=state,
+        ):
+            events.append(event)
+            if isinstance(event, AgentPaused):
+                assert loop.answer_tool_call(
+                    event.tool_id, [PromptAnswer(choice=1)],
+                ) is True
+        return events
+
+    async def test_a_successful_call_switches_gating_to_auto(
+        self, settings, conv_ctx,
+    ):
+        tool = AutoApproveGateTool()
+        loop = self._loop(tool, self._responses(), settings, conv_ctx)
+        state = AgentLoopState(mode=MODE_EXECUTE)
+
+        events = await self._run(loop, state)
+
+        assert state.permission_mode is PermissionMode.AUTO
+        ends = [e for e in events if isinstance(e, ToolCallEnd)]
+        assert len(ends) == 1
+        assert ends[0].result.success
+
+    async def test_a_failed_call_leaves_gating_alone(
+        self, settings, conv_ctx,
+    ):
+        tool = AutoApproveGateTool()
+        tool.should_fail = True
+        loop = self._loop(tool, self._responses(), settings, conv_ctx)
+        state = AgentLoopState(mode=MODE_EXECUTE)
+
+        events = await self._run(loop, state)
+
+        assert state.permission_mode is PermissionMode.MANUAL
+        ends = [e for e in events if isinstance(e, ToolCallEnd)]
+        assert len(ends) == 1
+        assert not ends[0].result.success
+
+
 class PathTool(BaseTool):
     """A mock READ tool whose reach is the file it names."""
 

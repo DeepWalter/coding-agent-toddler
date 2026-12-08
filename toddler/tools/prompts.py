@@ -59,11 +59,14 @@ class ChoiceLevel(Enum):
     The level, not the title, decides the answer: a tool is free to word
     its rows for its own call (``"Allow once"``, ``"Always allow"``) and
     still get the behaviour it named.  ``APPROVE`` runs the call,
-    ``DENY`` refuses it, and ``FEEDBACK`` refuses it with the user's
-    reason attached for the model to act on.
+    ``APPROVE_AUTO`` runs it and switches gating to AUTO afterwards
+    (applied by the loop, the only layer that sees which row was
+    chosen), ``DENY`` refuses it, and ``FEEDBACK`` refuses it with the
+    user's reason attached for the model to act on.
     """
 
     APPROVE = "approve"
+    APPROVE_AUTO = "approve_auto"
     DENY = "deny"
     FEEDBACK = "feedback"
 
@@ -152,11 +155,12 @@ class PromptChoices:
         """What *answers* mean for the call this pause gates.
 
         A single gate takes exactly one answer; the selected row's level
-        decides it — the row's title never does.  ``APPROVE`` grants,
-        ``FEEDBACK`` refuses with the user's words attached, and
-        ``DENY`` refuses.  A question pause takes one answer per
-        question, and any valid set grants: that call is held for input,
-        not for a permission decision.
+        decides it — the row's title never does.  ``APPROVE`` and
+        ``APPROVE_AUTO`` both grant (the latter only marks the row; the
+        loop applies the mode change), ``FEEDBACK`` refuses with the
+        user's words attached, and ``DENY`` refuses.  A question pause
+        takes one answer per question, and any valid set grants: that
+        call is held for input, not for a permission decision.
         """
         if self.type is ChoiceType.SINGLE:
             return self._single_verdict(answers)
@@ -188,7 +192,7 @@ class PromptChoices:
         row = self.data[answer.choice]
         if not isinstance(row, PromptChoice):
             return AnswerVerdict.INVALID
-        if row.level is ChoiceLevel.APPROVE:
+        if row.level in (ChoiceLevel.APPROVE, ChoiceLevel.APPROVE_AUTO):
             return AnswerVerdict.GRANTED
         if row.level is ChoiceLevel.FEEDBACK:
             return AnswerVerdict.FEEDBACK

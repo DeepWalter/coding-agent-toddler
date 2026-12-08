@@ -20,7 +20,13 @@ from toddler.tools.base import (
     _no_turn_state,
 )
 from toddler.tools.policy import Permission
-from toddler.tools.prompts import ContentFormat
+from toddler.tools.prompts import (
+    ChoiceLevel,
+    ChoiceType,
+    ContentFormat,
+    PromptChoice,
+    PromptChoices,
+)
 from toddler.tools.registry import TOOL_CATALOG
 
 if TYPE_CHECKING:
@@ -219,6 +225,29 @@ class ProposePlanTool(BaseTool):
     def _prompt_description(self, **kwargs) -> str | None:
         """The plan's short title, for the card's one-line summary."""
         return Plan.from_arguments(kwargs).title
+
+    def _prompt_choices(self, **kwargs) -> PromptChoices:  # noqa: ARG002
+        """The plan gate's rows, including the run-automatic approval.
+
+        ``APPROVE_AUTO`` only marks the row; the loop applies the gating
+        change after this call succeeds, so the tool never imports
+        ``PermissionMode``.
+        """
+        return PromptChoices(
+            type=ChoiceType.SINGLE,
+            data=(
+                PromptChoice("Approve", ChoiceLevel.APPROVE),
+                PromptChoice(
+                    "Approve and run automatic",
+                    ChoiceLevel.APPROVE_AUTO,
+                ),
+                PromptChoice("Deny", ChoiceLevel.DENY),
+                PromptChoice(
+                    "Tell Toddler what to do instead",
+                    ChoiceLevel.FEEDBACK,
+                ),
+            ),
+        )
 
     async def execute(
         self, title: object, plan_markdown: object, *,
