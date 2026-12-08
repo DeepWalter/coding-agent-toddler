@@ -1,5 +1,16 @@
 # ToolManager
 
+> **Revision — lifecycle refactor landed.** The state machine now tracks
+> only the session lifecycle (`SessionStateMachine` / `SessionMode`:
+> IDLE, RUNNING, FINISHED); PLAN/EXECUTE is the turn's own
+> `AgentLoopState.mode`.  The cross-turn plan intent is
+> `SessionStateMachine.next_pending_mode`, seeded into the turn at start
+> and written back from the finished turn's mode.  The session's
+> `ToolCallEnd` handlers remain as one-line mirrors of the turn state
+> into that intent — they no longer transition the machine — so section
+> 3's "machine sync" bullets and the transitional edge case below read
+> as the earlier design where they disagree.
+
 ## Context
 
 `AgentLoop` currently takes five tool collaborators and reaches into each:
@@ -823,6 +834,10 @@ Two direct `AgentLoop(...)` constructions become
   still transition `AgentStateMachine`; the tools write only the turn
   state.  When PLAN/EXECUTE leave the machine, the handlers are deleted
   and the session derives the cross-turn plan flag from the final state.
+  (Landed: the machine is `SessionStateMachine` with IDLE/RUNNING/
+  FINISHED; the handlers mirror the turn mode into `next_pending_mode`,
+  and the turn-end `finally` records the final mode as the next turn's
+  intent.)
 - **No import cycle:** `agent/tool_manager.py` imports agent state and
   tools; `tools/` imports no agent module at runtime (annotations only,
   under `TYPE_CHECKING`).  A subprocess test pins it.

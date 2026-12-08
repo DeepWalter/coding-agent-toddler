@@ -5,10 +5,10 @@ conversation; this object carries what changes while the loop runs.  The
 session creates it per turn, the control tools write it, and the loop
 reads it.
 
-``mode`` is always ``MODE_EXECUTE`` or ``MODE_PLAN``.  The machine's
-``IDLE`` and ``FINISHED`` states are cross-turn bookends and never reach
-a turn, and ``plan_pending`` is resolved by ``begin_turn`` before the
-state is built.
+``mode`` is always ``MODE_EXECUTE`` or ``MODE_PLAN``.  The session seeds
+it from ``SessionStateMachine.next_pending_mode`` at turn start; the
+machine's ``IDLE``/``RUNNING``/``FINISHED`` lifecycle never reaches a
+turn.
 """
 
 from __future__ import annotations

@@ -1,34 +1,22 @@
-"""Agent state machine — mode management across turns.
+"""Session state machine — the lifecycle of a session's turns.
 
-Covers all operational states and valid transitions.  Provides the
-plan-mode workflow (explore → propose → approve → execute): the user asks
-for it (``/plan`` or ``--plan``), or the model enters it mid-turn with
-``enter_plan_mode``.
+The machine tracks only whether a session is idle, running a turn, or
+has finished its last turn.  It knows nothing about PLAN/EXECUTE: that
+is the turn's own mode (``AgentLoopState.mode``), seeded at turn start
+and written by the control tools during the turn.
 
-The plan data model and the proposal/approval workflow live with their
-tools; the state machine only tracks the current operational mode and
-validates transitions.
+:attr:`SessionStateMachine.next_pending_mode` is the cross-turn
+plan/execute intent.  A user command (``/plan``, ``/mode plan|manual|
+auto``) sets it while the session is idle; the session writes the
+finished turn's mode back at turn end, which is what makes an
+unapproved plan sticky across messages.  The loop itself never sees the
+machine — it reads the turn's own state.
 
-Plan mode is *sticky across turns*: a plan turn that ends without an
-approval — the user denied the proposal, cancelled the pause, or the
-model simply ended the turn — leaves the machine in ``PLAN``, and the
-next user message continues planning.  Only an approved plan (which
-moves the turn to ``EXECUTING``) or an explicit ``/mode manual|auto``
-(see :meth:`AgentStateMachine.leave_plan`) ends it.  A turn that ends
-normally outside ``PLAN`` settles in ``FINISHED``; an interrupted turn
-keeps its mode too.
+State diagram::
 
-State diagram (see ``docs/plans/plan.md``):
-
-```
-    IDLE ──► begin_turn ──► EXECUTING ──► FINISHED
-               │                  │
-               └──► PLAN ◄────────┘   (enter_plan_mode, mid-turn)
-                      │
-                      ├──► EXECUTING   (approved)
-                      ├──► PLAN        (next turn after reject/cancel)
-                      └──► FINISHED    (left via /mode manual|auto)
-```
+    IDLE ──► begin_turn ──► RUNNING ──► mark_finished ──► FINISHED
+      ▲                                                   │
+      └────────────────── reset() ◄───────────────────────┘
 """
 
 from __future__ import annotations
@@ -37,112 +25,70 @@ import logging
 from collections.abc import Callable
 from enum import Enum
 
+from toddler.tools.base import MODE_EXECUTE, MODE_PLAN
+
 __all__ = [
-    "AgentMode",
-    "AgentStateMachine",
+    "SessionMode",
+    "SessionStateMachine",
 ]
 
 logger = logging.getLogger(__name__)
 
 
 # ============================================================================
-# AgentMode — operational modes
+# SessionMode — lifecycle states
 # ============================================================================
 
 
-class AgentMode(Enum):
-    """Operating modes for the agent loop.
+class SessionMode(Enum):
+    """The lifecycle state of a session.
 
-    There are two active operational states (plus IDLE / FINISHED
-    bookends):
-
-    * **EXECUTING** — normal tool-calling loop; make changes to accomplish
-      the user's request.  An approved plan runs here too.  The model may
-      enter PLAN mid-turn with ``enter_plan_mode`` before making changes.
-    * **PLAN** — research-only planning; the model explores, calls
-      ``propose_plan``, and waits for the user's decision inside the loop.
+    * **IDLE** — no turn has run since the machine was reset.
+    * **RUNNING** — a turn is in progress.
+    * **FINISHED** — the last turn ended (normally, stopped, or
+      cancelled).  ``begin_turn`` normalizes it before the next turn.
     """
 
     IDLE = "idle"
-    EXECUTING = "executing"
-    PLAN = "plan"
+    RUNNING = "running"
     FINISHED = "finished"
 
-    # ------------------------------------------------------------------
-    # Convenience checks
-    # ------------------------------------------------------------------
-
-    @property
-    def is_plan_related(self) -> bool:
-        """Return ``True`` when the mode is the plan phase."""
-        return self is AgentMode.PLAN
-
-    @property
-    def is_terminal(self) -> bool:
-        """Return ``True`` when the agent has stopped (IDLE or FINISHED)."""
-        return self in (AgentMode.IDLE, AgentMode.FINISHED)
-
-    @property
-    def is_active(self) -> bool:
-        """Return ``True`` when the agent is actively processing."""
-        return not self.is_terminal
-
-    @property
-    def display_label(self) -> str:
-        """Short user-facing mode label for the REPL header."""
-        return "PLAN" if self.is_plan_related else "EXECUTE"
-
 
 # ============================================================================
-# AgentStateMachine
+# SessionStateMachine
 # ============================================================================
 
 
-class AgentStateMachine:
-    """Manages the agent's operational mode and validates state transitions.
-
-    The state machine drives the plan-mode workflow and provides helpers for
-    mode-specific behaviour (system prompt selection, tool auto-approval).
+class SessionStateMachine:
+    """Manages the session's lifecycle and the next turn's mode intent.
 
     Parameters
     ----------
     initial_mode:
-        The starting mode.  Defaults to :attr:`AgentMode.IDLE`.
+        The starting lifecycle state.  Defaults to
+        :attr:`SessionMode.IDLE`.
 
     Usage
     -----
 
     .. code-block:: python
 
-        sm = AgentStateMachine()
+        sm = SessionStateMachine()
 
-        # Choose the turn's starting mode:
-        mode = sm.begin_turn(force_plan=False)  # EXECUTING or PLAN
-
-        # After the user approves the proposed plan:
-        sm.transition(AgentMode.EXECUTING)
+        sm.next_pending_mode = MODE_PLAN   # /plan, before the turn
+        sm.begin_turn()                    # IDLE -> RUNNING
+        ...
+        sm.mark_finished()                 # RUNNING -> FINISHED
     """
 
     # ------------------------------------------------------------------
     # Valid transitions (source → set of valid destinations)
     # ------------------------------------------------------------------
 
-    _VALID_TRANSITIONS: dict[AgentMode, set[AgentMode]] = {
-        AgentMode.IDLE: {
-            AgentMode.EXECUTING,
-            AgentMode.PLAN,
-        },
-        AgentMode.EXECUTING: {
-            AgentMode.PLAN,       # enter_plan_mode — the model asked to plan
-            AgentMode.FINISHED,
-        },
-        AgentMode.PLAN: {
-            AgentMode.EXECUTING,  # plan approved — execution is ordinary
-            AgentMode.FINISHED,   # rejected / ended without a plan
-        },
-        AgentMode.FINISHED: {
-            AgentMode.IDLE,  # reset for next turn
-        },
+    _VALID_TRANSITIONS: dict[SessionMode, set[SessionMode]] = {
+        SessionMode.IDLE: {SessionMode.RUNNING},
+        SessionMode.RUNNING: {SessionMode.FINISHED},
+        SessionMode.FINISHED: {SessionMode.RUNNING},
     }
 
     # ------------------------------------------------------------------
@@ -151,28 +97,22 @@ class AgentStateMachine:
 
     def __init__(
         self,
-        initial_mode: AgentMode = AgentMode.IDLE,
+        initial_mode: SessionMode = SessionMode.IDLE,
     ) -> None:
         self._mode = initial_mode
-        self._previous_mode: AgentMode | None = None
-        self._plan_pending: bool = False
-        """When ``True``, the next user message should trigger plan mode.
-
-        Set by the ``/plan`` slash command and consumed by
-        :meth:`begin_turn`.
-        """
+        self._previous_mode: SessionMode | None = None
+        self._next_pending_mode: str = MODE_EXECUTE
         # Observers notified after every successful transition.  The web
         # server subscribes to push ``mode_label`` / ``permission_mode`` /
-        # ``gating_editable`` to the frontend whenever the machine moves —
-        # e.g. ``enter_plan_mode`` switching the turn mid-run.
-        self._observers: list[Callable[[AgentStateMachine], None]] = []
+        # ``gating_editable`` to the frontend whenever the lifecycle moves.
+        self._observers: list[Callable[[SessionStateMachine], None]] = []
 
     # ------------------------------------------------------------------
     # Observers
     # ------------------------------------------------------------------
 
     def add_observer(
-        self, observer: Callable[[AgentStateMachine], None],
+        self, observer: Callable[[SessionStateMachine], None],
     ) -> None:
         """Register *observer* to be called after every successful
         transition.
@@ -188,8 +128,8 @@ class AgentStateMachine:
         """Call all registered observers.
 
         Also invoked by callers (e.g. :class:`SessionManager` after a
-        permission-gating change) when machine-adjacent state that feeds
-        the UI payload changes without a transition.
+        permission-gating change or a plan-mode flip) when adjacent
+        state that feeds the UI payload changes without a transition.
         """
         for observer in self._observers:
             observer(self)
@@ -199,39 +139,44 @@ class AgentStateMachine:
     # ------------------------------------------------------------------
 
     @property
-    def current_mode(self) -> AgentMode:
-        """The current operational mode."""
+    def current_mode(self) -> SessionMode:
+        """The current lifecycle state."""
         return self._mode
 
     @property
-    def previous_mode(self) -> AgentMode | None:
-        """The mode before the most recent transition."""
+    def previous_mode(self) -> SessionMode | None:
+        """The lifecycle state before the most recent transition."""
         return self._previous_mode
 
     @property
-    def plan_pending(self) -> bool:
-        """Whether ``/plan`` was used and the next message should trigger."""
-        return self._plan_pending
+    def next_pending_mode(self) -> str:
+        """The plan/execute mode the next turn starts in.
 
-    @property
-    def is_plan(self) -> bool:
-        """Whether the machine is in the plan phase."""
-        return self._mode is AgentMode.PLAN
+        Between turns this is the cross-turn plan intent: an unapproved
+        plan leaves it ``"plan"``, so the next message continues
+        planning.  During a turn it mirrors the turn's own mode, so the
+        UI's label follows a mid-turn entry or approval.
+        """
+        return self._next_pending_mode
 
-    @property
-    def is_executing(self) -> bool:
-        """Whether the machine is in the ordinary execution loop."""
-        return self._mode is AgentMode.EXECUTING
+    @next_pending_mode.setter
+    def next_pending_mode(self, mode: str) -> None:
+        if mode not in (MODE_EXECUTE, MODE_PLAN):
+            raise ValueError(
+                f"next_pending_mode must be '{MODE_EXECUTE}' or "
+                f"'{MODE_PLAN}', got {mode!r}."
+            )
+        self._next_pending_mode = mode
 
     # ------------------------------------------------------------------
     # Transitions
     # ------------------------------------------------------------------
 
-    def transition(self, target: AgentMode) -> bool:
+    def transition(self, target: SessionMode) -> bool:
         """Attempt to transition to *target*.
 
-        Returns ``True`` on success, ``False`` if the transition is invalid.
-        A warning is logged on invalid transitions.
+        Returns ``True`` on success, ``False`` if the transition is
+        invalid.  A warning is logged on invalid transitions.
         """
         valid = self._VALID_TRANSITIONS.get(self._mode, set())
         if target not in valid:
@@ -250,115 +195,45 @@ class AgentStateMachine:
         self.notify_observers()
         return True
 
-    def begin_turn(self, *, force_plan: bool = False) -> AgentMode:
-        """Pick the mode a new turn starts in and transition to it.
+    def begin_turn(self, *, force_plan: bool = False) -> SessionMode:
+        """Enter RUNNING for a new turn.
 
-        This is the main entry point for the CLI layer.  An open plan
-        survives from the previous turn — a plan turn that ended without
-        an approval leaves the machine in PLAN and the next message
-        continues it, no flag required.  Otherwise plan mode is entered
-        only when the user asked for it: *force_plan* (``--plan``) or the
-        pending ``/plan`` flag.  Otherwise the turn starts in EXECUTING,
-        where the model may still enter plan mode mid-turn with
-        ``enter_plan_mode``.
-
-        Parameters
-        ----------
-        force_plan:
-            When ``True`` (e.g. the ``--plan`` CLI flag), plan mode is
-            forced.
+        *force_plan* (``--plan``) overwrites the pending mode with PLAN.
+        Otherwise the pending mode is left as it is — an open plan from
+        the previous turn resumes, and an ordinary session starts in
+        EXECUTE.  Any leftover lifecycle state is normalized first.
 
         Returns
         -------
-        AgentMode
-            The new current mode (``EXECUTING`` or ``PLAN``).
+        SessionMode
+            The new current mode (:attr:`SessionMode.RUNNING`).
         """
-        should_plan = force_plan or self._plan_pending
-        self._plan_pending = False  # consume the flag
+        if force_plan:
+            self.next_pending_mode = MODE_PLAN
 
-        # The sticky-plan rule: an open plan resumes as-is.  An explicit
-        # flag only matters when no plan is already open.
-        if self._mode is AgentMode.PLAN:
-            return self._mode
-
-        # FINISHED (a normal end) and EXECUTING (an interrupted end)
-        # leftovers normalize through IDLE before the new mode is chosen.
-        if self._mode is not AgentMode.IDLE:
+        # FINISHED (a normal end) and RUNNING (an interrupted end)
+        # leftovers normalize through IDLE before the new turn.
+        if self._mode is not SessionMode.IDLE:
             self.reset()
 
-        target = AgentMode.PLAN if should_plan else AgentMode.EXECUTING
-        self.transition(target)
+        self.transition(SessionMode.RUNNING)
         return self._mode
 
     def reset(self) -> None:
-        """Reset to IDLE, discarding the leftover mode (an open plan included).
+        """Reset to IDLE, discarding the leftover lifecycle state.
 
-        :meth:`begin_turn` calls this to normalize a FINISHED (or
-        interrupted EXECUTING) leftover before choosing the new turn's
-        mode.  An open PLAN is returned by ``begin_turn`` as-is instead,
-        so a plan survives across messages until it is approved or
-        :meth:`leave_plan` is called.
+        The pending mode is deliberately untouched: a plan left open by
+        the last turn still resumes.  :meth:`SessionManager` clears it
+        explicitly when the conversation changes.
 
         Observers are *not* notified — unlike :meth:`transition`.  This
         runs between turns, where the mode is not live.
         """
-        self._mode = AgentMode.IDLE
+        self._mode = SessionMode.IDLE
         self._previous_mode = None
 
     def mark_finished(self) -> None:
-        """Transition to FINISHED from any active mode."""
-        if self._mode in (AgentMode.IDLE, AgentMode.FINISHED):
+        """Transition to FINISHED after a turn ends."""
+        if self._mode is not SessionMode.RUNNING:
             return
-        self.transition(AgentMode.FINISHED)
-
-    # ------------------------------------------------------------------
-    # Plan mode flags
-    # ------------------------------------------------------------------
-
-    def flag_plan_pending(self) -> None:
-        """Mark that the next user message should trigger plan mode.
-
-        Called by the ``/plan`` slash command.
-        """
-        self._plan_pending = True
-
-    def clear_plan_pending(self) -> None:
-        """Cancel a pending plan flag set by ``/plan``.
-
-        Called by ``/mode manual`` and ``/mode auto`` so the next turn
-        starts in execute mode rather than plan mode.
-        """
-        self._plan_pending = False
-
-    def leave_plan(self) -> bool:
-        """End an open plan without a decision — the user left plan mode.
-
-        A plan turn that ends without an approval (rejected, cancelled,
-        or ended normally) keeps the machine in PLAN so the next message
-        continues planning.  ``/mode manual|auto`` — and the web mode
-        picker's equivalent — call this to drop it.  Returns ``True``
-        when a plan was open.
-        """
-        if self._mode is not AgentMode.PLAN:
-            return False
-        self.transition(AgentMode.FINISHED)
-        return True
-
-    # ------------------------------------------------------------------
-    # Mode → availability hint
-    # ------------------------------------------------------------------
-
-    def get_mode_hint(self) -> str:
-        """Return the current mode as the availability policy names it.
-
-        Maps internal :class:`AgentMode` values to the strings tools
-        declare in ``available_modes``: ``"execute"`` or ``"plan"``.  The
-        system prompt itself is static and knows no modes; the
-        :class:`~toddler.agent.tool_availability.ToolAvailabilityPolicy`
-        is the consumer.
-        """
-        _map: dict[AgentMode, str] = {
-            AgentMode.EXECUTING: "execute",
-            AgentMode.PLAN: "plan",
-        }
-        return _map.get(self._mode, "execute")
+        self.transition(SessionMode.FINISHED)

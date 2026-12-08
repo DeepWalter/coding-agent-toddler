@@ -57,6 +57,21 @@ todo persistence.
 
 ## Lifetime model
 
+> **Revision — session lifecycle, turn mode.**  The lifecycle refactor
+> split the two questions the old `AgentStateMachine` answered:
+>
+> - **Lifecycle** is the session's: `SessionStateMachine` /
+>   `SessionMode` track only `IDLE` / `RUNNING` / `FINISHED`.
+> - **Mode** is the turn's: `AgentLoopState.mode` (`execute` / `plan`),
+>   seeded at turn start from `SessionStateMachine.next_pending_mode`
+>   and written by the control tools mid-turn.
+>
+> `next_pending_mode` is the cross-turn plan/execute intent.  A user
+> command (`/plan`, `/mode plan|manual|auto`) sets it; the session
+> writes the finished turn's mode back at turn end, which is what keeps
+> an unapproved plan sticky across messages.  There are no PLAN/EXECUTE
+> transitions on the machine, and no plan-specific flags.
+
 > **Revision — turn-scoped todo list and tool-applied state.**  The
 > ToolManager design (`docs/plans/tool-manager.md`) moved the live
 > `TodoState` into the turn state: `AgentLoopState.todos` is a fresh
@@ -75,10 +90,11 @@ todo persistence.
 
 | State | Lifetime | Owner / writer |
 |---|---|---|
-| machine mode, `plan_pending` | cross-turn | `SessionManager` (machine) |
+| session lifecycle | run | `SessionStateMachine` |
+| plan/execute intent | cross-turn | `SessionStateMachine.next_pending_mode` |
 | live todo list | turn | `AgentLoopState.todos`, mutated by `todo_write` |
 | todo display snapshot | session | `SessionManager._todos_snapshot` |
-| `AgentLoopState.mode` | turn | control tools; session syncs the machine |
+| `AgentLoopState.mode` | turn | session seeds it; control tools write it |
 | `AgentLoopState.plan_entries` | turn | `enter_plan_mode`, on success |
 | iteration, tokens, pending approval | run | `AgentLoop` locals |
 
@@ -86,8 +102,8 @@ The *object* is turn-scoped; the *values* it exposes have mixed
 lifetimes, and every cross-turn value has a session owner:
 
 - `mode` is the turn's live sub-mode, seeded from the cross-turn intent
-  (the machine today; the session's plan-armed flag after the lifecycle
-  refactor).  The intent is what persists — an open plan or `/plan`
+  (`SessionStateMachine.next_pending_mode`) and written back at turn
+  end.  The intent is what persists — an open plan or `/plan`
   survives — not this per-turn field.
 - `permission_mode` (added by the ToolManager design) is a write-through
   reference to the session's `PermissionManager`; a turn never resets it.

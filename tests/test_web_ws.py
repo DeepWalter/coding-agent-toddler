@@ -28,7 +28,8 @@ from toddler.cli.commands import CommandResult
 from toddler.config.settings import Settings
 from toddler.llm import LLMResponse, Message, MessageBlock, TokenUsage
 from toddler.session.models import MAX_TITLE_LENGTH
-from toddler.session.state_machine import AgentMode
+from toddler.session.state_machine import SessionMode
+from toddler.tools.base import MODE_EXECUTE, MODE_PLAN
 from toddler.tools.plan import Plan
 from toddler.web.app import create_app
 
@@ -818,13 +819,19 @@ class TestCancel:
                 _wait_for(ws, "agent_paused")
 
                 ws.send_json({"cmd": "cancel"})
-                # Five frames, in any task order: the ack; the repaired
+                # Frames arrive in any task order: the ack; the repaired
                 # card's tool_call_end (the cancellation result the saved
                 # transcript replays, so a reload matches the live card);
-                # the turn_cancelled broadcast; the reset's session_info
-                # (the machine is back to IDLE — pill unfrozen); and the
-                # busy reset.
-                frames = [ws.receive_json() for _ in range(5)]
+                # the turn_cancelled broadcast; a session_info (the mode
+                # intent survives — pill unfrozen); and the busy reset.
+                # The finish reconciliation may push a second
+                # session_info, so drain until the busy reset.
+                frames = []
+                for _ in range(10):
+                    frame = ws.receive_json()
+                    frames.append(frame)
+                    if frame["type"] == "state" and frame["busy"] is False:
+                        break
                 assert {
                     "type": "ack", "cmd": "cancel", "accepted": True,
                 } in frames
@@ -1147,7 +1154,7 @@ class TestPlanFlow:
             assert info["session"]["mode_label"] == "PLAN"
             assert info["session"]["gating_editable"] is True
             mgr = client.app.state.web.session_mgr
-            assert mgr.state_machine.is_plan
+            assert mgr.state_machine.next_pending_mode == MODE_PLAN
 
     def test_denied_plan_resumes_on_the_next_turn(self, tmp_path):
         """A denied plan leaves the machine in PLAN, so a plain message
@@ -1223,7 +1230,9 @@ class TestPlanFlow:
             assert ack["accepted"] is True
             mgr = client.app.state.web.session_mgr
             assert mgr.permission_mode.value == "auto"
-            assert not mgr.state_machine.is_plan
+            assert (
+                mgr.state_machine.next_pending_mode == MODE_EXECUTE
+            )
             # Leave-plan and the gating flip each broadcast; wait for the
             # frame that carries both.
             for _ in range(10):
@@ -1556,7 +1565,9 @@ class TestSessionManagement:
             assert replay["session"]["mode_label"] == "MANUAL"
             assert replay["session"]["gating_editable"] is True
             mgr = client.app.state.web.session_mgr
-            assert not mgr.state_machine.is_plan
+            assert (
+                mgr.state_machine.next_pending_mode == MODE_EXECUTE
+            )
 
     def test_switch_session_between_sessions_replays_history(self, tmp_path):
         llm = make_mock_llm(
@@ -1629,7 +1640,9 @@ class TestSessionManagement:
             assert replay["session"]["mode_label"] == "MANUAL"
             assert replay["session"]["gating_editable"] is True
             mgr = client.app.state.web.session_mgr
-            assert not mgr.state_machine.is_plan
+            assert (
+                mgr.state_machine.next_pending_mode == MODE_EXECUTE
+            )
 
     def test_switch_session_unknown_session(self, tmp_path):
         llm = make_mock_llm()
@@ -1899,7 +1912,9 @@ class TestSlashCommands:
                     break
             assert info is not None
             mgr = client.app.state.web.session_mgr
-            assert not mgr.state_machine.is_plan
+            assert (
+                mgr.state_machine.next_pending_mode == MODE_EXECUTE
+            )
             assert mgr.permission_mode.value == "auto"
 
     def test_mode_does_not_clear_previous_notices(self, tmp_path):
@@ -2135,7 +2150,7 @@ class TestSimpleCommands:
             assert ack == {"type": "ack", "cmd": "set_mode", "accepted": True}
             mgr = client.app.state.web.session_mgr
             assert mgr.permission_mode.value == "manual"
-            assert mgr.state_machine.plan_pending is True
+            assert mgr.state_machine.next_pending_mode == MODE_PLAN
             info = ws.receive_json()
             assert info["type"] == "session_info"
             assert info["session"]["mode_label"] == "PLAN"
@@ -2161,7 +2176,9 @@ class TestSimpleCommands:
             assert info["session"]["mode_label"] == "MANUAL"
             mgr = client.app.state.web.session_mgr
             assert mgr.permission_mode.value == "manual"
-            assert mgr.state_machine.plan_pending is False
+            assert (
+                mgr.state_machine.next_pending_mode == MODE_EXECUTE
+            )
 
     def test_set_mode_invalid(self, tmp_path):
         llm = make_mock_llm()
@@ -2209,7 +2226,9 @@ class TestSimpleCommands:
                 "message": "Plan mode can only be set while the agent is idle.",
             }
             mgr = client.app.state.web.session_mgr
-            assert mgr.state_machine.plan_pending is False
+            assert (
+                mgr.state_machine.next_pending_mode == MODE_EXECUTE
+            )
             assert mgr.permission_mode.value == "manual"
 
             ws.send_json({"cmd": "cancel"})
@@ -2249,7 +2268,7 @@ class TestSimpleCommands:
             _wait_for(ws, "agent_finished")
 
     def test_set_mode_gating_allowed_during_executing(self, tmp_path):
-        """A live gating flip while a plain turn runs (EXECUTING) is
+        """A live gating flip while a plain turn runs (EXECUTE) is
         allowed and takes effect immediately."""
         llm = make_mock_llm(
             pause_on_write(str(tmp_path / "out.txt")),
@@ -2280,8 +2299,9 @@ class TestSimpleCommands:
             _wait_for(ws, "agent_finished")
 
     def test_set_mode_gating_allowed_during_execution(self, tmp_path):
-        """Once the plan is approved (EXECUTING), gating flips are live
-        again — e.g. downgrading back to manual mid-execution."""
+        """Once the plan is approved (the turn mode is EXECUTE),
+        gating flips are live again — e.g. downgrading back to
+        manual mid-execution."""
         llm = make_mock_llm()
         app = _app(tmp_path, llm)
         with TestClient(app) as client, client.websocket_connect("/ws") as ws:
@@ -2289,8 +2309,8 @@ class TestSimpleCommands:
             sm = client.app.state.web.session_mgr.state_machine
             # Each transition broadcasts a session_info now — drain them
             # before asserting the ack's frame order.
-            assert sm.transition(AgentMode.PLAN)
-            assert sm.transition(AgentMode.EXECUTING)
+            assert sm.transition(SessionMode.RUNNING)
+            assert sm.transition(SessionMode.FINISHED)
             for _ in range(2):
                 assert ws.receive_json()["type"] == "session_info"
 
@@ -2301,7 +2321,7 @@ class TestSimpleCommands:
             info = _wait_for(ws, "session_info")
             assert info["session"]["gating_editable"] is True
             assert info["session"]["permission_mode"] == "auto"
-            # Execution is ordinary EXECUTING, so the pill reads the gate.
+            # Execution is an ordinary turn, so the pill reads the gate.
             assert info["session"]["mode_label"] == "AUTO"
 
     def test_unknown_command(self, tmp_path):

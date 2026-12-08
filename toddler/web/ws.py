@@ -21,6 +21,7 @@ from fastapi import APIRouter, WebSocket
 
 from toddler.config.defaults import MODEL_SLOTS, REASONING_EFFORT_TIERS
 from toddler.session.lock import SessionInUseError
+from toddler.tools.base import MODE_EXECUTE, MODE_PLAN
 from toddler.tools.policy import PermissionMode
 from toddler.tools.prompts import PromptAnswer
 from toddler.web.events import serialize_transcript
@@ -308,7 +309,7 @@ async def _cmd_set_mode(
                     "Plan mode can only be set while the agent is idle.",
                 )
                 return
-            mgr.state_machine.flag_plan_pending()
+            mgr.state_machine.next_pending_mode = MODE_PLAN
             mgr.set_permission_mode(PermissionMode.MANUAL)
     else:
         # A live gating flip — a single synchronous set read per tool
@@ -319,7 +320,7 @@ async def _cmd_set_mode(
         # rejected or cancelled proposal) is editable and manual/auto
         # leaves it — the same exit as ``/mode manual|auto``.
         sm = mgr.state_machine
-        if sm.is_plan:
+        if sm.next_pending_mode == MODE_PLAN:
             async with state.runner.mutation_guard() as acquired:
                 if not acquired:
                     await _send_error(
@@ -327,12 +328,11 @@ async def _cmd_set_mode(
                         "Gating is fixed to manual until the plan is approved.",
                     )
                     return
-                sm.clear_plan_pending()
-                sm.leave_plan()
+                sm.next_pending_mode = MODE_EXECUTE
                 mgr.set_permission_mode(PermissionMode(mode))
         else:
-            # ``/mode manual|auto`` clears an explicit plan flag.
-            sm.clear_plan_pending()
+            # ``/mode manual|auto`` clears an explicit plan intent.
+            sm.next_pending_mode = MODE_EXECUTE
             mgr.set_permission_mode(PermissionMode(mode))
     await websocket.send_json(_ack_frame("set_mode", True))
     # Broadcast the new mode_label/permission_mode so every tab's pill

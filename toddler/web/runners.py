@@ -35,7 +35,8 @@ from toddler.agent.events import (
 )
 from toddler.config.models import context_length_for
 from toddler.session import SessionManager
-from toddler.session.state_machine import AgentStateMachine
+from toddler.session.state_machine import SessionStateMachine
+from toddler.tools.base import MODE_PLAN
 from toddler.web.events import serialize_event
 
 __all__ = [
@@ -87,7 +88,9 @@ def session_payload(
         "title": session.title if session else None,
         "mode_label": mgr.mode_label,
         "permission_mode": mgr.permission_mode.value,
-        "gating_editable": not (sm.is_plan and busy),
+        "gating_editable": not (
+            sm.next_pending_mode == MODE_PLAN and busy
+        ),
         "context_usage_pct": mgr.context_usage_pct,
         "model": mgr.model,
         "model_slot": mgr.model_slot,
@@ -286,7 +289,7 @@ class TurnRunner:
         for queue in self._subscribers.values():
             queue.put_nowait(frame)
 
-    def _on_state_changed(self, _sm: AgentStateMachine) -> None:
+    def _on_state_changed(self, _sm: SessionStateMachine) -> None:
         """Broadcast the latest session info after a state-machine change.
 
         Synchronous observer called on every successful transition (and
@@ -377,7 +380,10 @@ class TurnRunner:
             # was sent while the turn was still running (gating frozen).
             # Refresh it now that the lock is free so the pill is
             # editable again — picking manual/auto is the way out.
-            if self._session_mgr.state_machine.is_plan:
+            if (
+                self._session_mgr.state_machine.next_pending_mode
+                == MODE_PLAN
+            ):
                 self.broadcast(session_info_frame(
                     self._session_mgr, self._cwd,
                 ))

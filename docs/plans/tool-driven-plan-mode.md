@@ -1,5 +1,18 @@
 # Tool-Driven Plan Mode
 
+> **Revision 6 — session lifecycle, cross-turn intent.** The state
+> machine no longer models PLAN/EXECUTE.  `SessionStateMachine` (was
+> `AgentStateMachine`) tracks only `SessionMode.IDLE` / `RUNNING` /
+> `FINISHED`, and the plan/execute intent lives in
+> `next_pending_mode`.  A user command sets it before a turn; the
+> session writes the finished turn's mode back at turn end, so an
+> unapproved plan still resumes on the next message and an approved one
+> hands EXECUTE forward.  `enter_plan_mode` and `propose_plan` still
+> write the turn state; the session's `ToolCallEnd` handlers only mirror
+> that into `next_pending_mode` for the cross-turn intent and the UI —
+> there is no machine transition to sync.  The lifecycle settles in
+> FINISHED however a turn ends.
+
 > **Revision 5 — approve and run automatic; tool-applied state.** The
 > ToolManager refactor (`docs/plans/tool-manager.md`) brought back the
 > permission-changing approval row as a gate-wide choice level:

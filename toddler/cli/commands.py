@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING
 
 from toddler.config import defaults
 from toddler.session.lock import SessionInUseError
+from toddler.tools.base import MODE_EXECUTE, MODE_PLAN
 from toddler.tools.policy import PermissionMode
 
 if TYPE_CHECKING:
@@ -275,8 +276,8 @@ class SlashCommandDispatcher:
         )
 
     async def _cmd_plan(self, _args: str) -> CommandResult:
-        """``/plan`` — flag the next message for plan mode."""
-        self._session_mgr.state_machine.flag_plan_pending()
+        """``/plan`` — set the next turn's mode to PLAN."""
+        self._session_mgr.state_machine.next_pending_mode = MODE_PLAN
         self._session_mgr.set_permission_mode(PermissionMode.MANUAL)
         return CommandResult(
             continue_repl=True,
@@ -301,7 +302,7 @@ class SlashCommandDispatcher:
             )
 
         if sub in ("p", "plan"):
-            self._session_mgr.state_machine.flag_plan_pending()
+            self._session_mgr.state_machine.next_pending_mode = MODE_PLAN
             self._session_mgr.set_permission_mode(PermissionMode.MANUAL)
             return CommandResult(
                 continue_repl=True,
@@ -336,15 +337,13 @@ class SlashCommandDispatcher:
         )
 
     def _leave_plan(self) -> None:
-        """Leave plan mode: clear the pending flag and end an open plan.
+        """Leave plan mode: the next turn runs in EXECUTE.
 
-        ``/mode manual|auto`` is the explicit way out.  Without
-        ``leave_plan`` an open plan — left by a rejected or cancelled
-        plan turn — would resume on the next message.
+        ``/mode manual|auto`` is the explicit way out.  Without this an
+        open plan — left by a rejected or cancelled plan turn — would
+        resume on the next message.
         """
-        sm = self._session_mgr.state_machine
-        sm.clear_plan_pending()
-        sm.leave_plan()
+        self._session_mgr.state_machine.next_pending_mode = MODE_EXECUTE
 
     async def _cmd_model(self, args: str) -> CommandResult:
         """``/model [slot]`` — show or switch the model slot.
@@ -434,12 +433,9 @@ class SlashCommandDispatcher:
         """Build a one-line mode + gating summary for ``/mode`` output."""
         # -- workflow mode --
         sm = self._session_mgr.state_machine
-        if sm.plan_pending:
-            workflow = "PLAN (pending)"
-        elif sm.current_mode.is_plan_related:
-            workflow = "PLAN"
-        else:
-            workflow = "EXECUTE"
+        workflow = (
+            "PLAN" if sm.next_pending_mode == MODE_PLAN else "EXECUTE"
+        )
 
         # -- gating --
         # What differs between the modes is what the agent may do unasked

@@ -40,10 +40,10 @@ from toddler.context.manager import (
 from toddler.llm import BaseLLMProvider, Message, TokenUsage
 from toddler.session.lock import SessionLock, SessionLockManager
 from toddler.session.models import MAX_TITLE_LENGTH, Conversation, Session
-from toddler.session.state_machine import AgentMode, AgentStateMachine
+from toddler.session.state_machine import SessionStateMachine
 from toddler.session.storage import StorageManager
 from toddler.tools import create_default_registry
-from toddler.tools.base import ToolResult
+from toddler.tools.base import MODE_EXECUTE, MODE_PLAN, ToolResult
 from toddler.tools.plan import ENTER_PLAN_MODE_NAME, PROPOSE_PLAN_NAME
 from toddler.tools.policy import (
     FileScopePolicy,
@@ -106,8 +106,9 @@ class SessionManager:
             repo_root=self._repo_root,
         )
 
-        # State machine — tracks plan workflow state only
-        self._sm = AgentStateMachine()
+        # Session lifecycle — IDLE / RUNNING / FINISHED, plus the
+        # plan/execute mode the next turn starts in.
+        self._sm = SessionStateMachine()
 
         # Shared permission manager — the loop's gate reads this live
         # reference, so mode changes (via /mode or plan approval) take
@@ -281,8 +282,8 @@ class SessionManager:
         return self._conv
 
     @property
-    def state_machine(self) -> AgentStateMachine:
-        """The agent state machine (exposed for slash-command dispatch)."""
+    def state_machine(self) -> SessionStateMachine:
+        """The session state machine (exposed for slash-command dispatch)."""
         return self._sm
 
     @property
@@ -304,13 +305,11 @@ class SessionManager:
     def mode_label(self) -> str:
         """User-facing mode label for the REPL header.
 
-        Returns ``"PLAN"`` when in any plan-related mode or when
-        ``/plan`` is pending.  Otherwise returns the permission gating
-        label — ``"MANUAL"`` or ``"AUTO"``.
+        Returns ``"PLAN"`` while the next (or running) turn is a plan
+        turn.  Otherwise returns the permission gating label —
+        ``"MANUAL"`` or ``"AUTO"``.
         """
-        if self._sm.plan_pending:
-            return "PLAN"
-        if self._sm.current_mode.is_plan_related:
+        if self._sm.next_pending_mode == MODE_PLAN:
             return "PLAN"
         return self.permission_mode.value.upper()
 
@@ -457,17 +456,18 @@ class SessionManager:
     ) -> AsyncIterator[AgentEvent]:
         """Run one complete agent turn — user input through to finish.
 
-        Mode selection happens here so the full state-machine lifecycle is
-        visible in one place.  A turn runs the plan loop inside the same
-        agent run when the user asked for it (``--plan`` / ``/plan``) or
-        the model enters plan mode: explore, call ``propose_plan``, wait
-        for the user's decision, then execute.  Other turns go straight to
+        Mode selection happens here so the full turn lifecycle is visible
+        in one place.  A turn runs the plan loop inside the same agent run
+        when the user asked for it (``--plan`` / ``/plan``) or the model
+        enters plan mode: explore, call ``propose_plan``, wait for the
+        user's decision, then execute.  Other turns go straight to
         execution.
 
         Plan mode survives a turn that ends without an approval (a
-        rejected proposal, a cancelled pause, or a plain end of turn), so
-        the next message keeps planning.  The machine settles in FINISHED
-        only when a non-plan turn ends normally.
+        rejected proposal, a cancelled pause, or a plain end of turn): the
+        finished turn's mode becomes the next turn's intent, so the next
+        message keeps planning.  The session lifecycle settles in FINISHED
+        whichever way the turn ends.
 
         Yields :class:`AgentEvent` objects for the CLI to render.  The loop
         always ends with a terminal event (:class:`AgentFinished`,
@@ -498,8 +498,9 @@ class SessionManager:
             request_title = True
 
         # --- Choose the turn's starting mode ---
-        # An open plan resumes here; begin_turn normalizes every other
-        # leftover (FINISHED, or an interrupted EXECUTING) itself.
+        # The cross-turn intent is the plan/execute mode: an open plan
+        # resumes, ``--plan`` forces one, and an ordinary session starts
+        # in EXECUTE.  begin_turn normalizes any leftover lifecycle state.
         self._sm.begin_turn(force_plan=force_plan)
 
         # Todos belong to one turn.  Clear the previous turn's display
@@ -517,8 +518,8 @@ class SessionManager:
         # refused from its first request.  ``todos`` defaults to a fresh
         # list for this turn.
         turn_state = AgentLoopState(
-            mode=self._sm.get_mode_hint(),
-            plan_entries=int(self._sm.is_plan),
+            mode=self._sm.next_pending_mode,
+            plan_entries=int(self._sm.next_pending_mode == MODE_PLAN),
             permission_manager=self._perm_mgr,
         )
 
@@ -528,14 +529,9 @@ class SessionManager:
             self._ctx.set_cross_conversation_context(prior_titles)
 
         # --- Prepare the plan phase ---
-        if self._sm.is_plan:
+        if turn_state.is_plan:
             self._pin_manual_for_plan()
 
-        # A turn settles the machine only when it ends normally outside
-        # PLAN.  An interrupted turn (cancelled, or stopped because the
-        # user denied the calls) keeps the mode it ran in, and an open
-        # plan outlives its turn — the next message continues planning.
-        finished_normally = False
         try:
             async for event in self._run_phase(
                 user_input,
@@ -559,17 +555,17 @@ class SessionManager:
                     isinstance(event, ToolCallEnd)
                     and event.tool_name == PROPOSE_PLAN_NAME
                 ):
-                    self._finish_proposal(event)
+                    self._finish_proposal(event, turn_state)
                 elif (
                     isinstance(event, ToolCallEnd)
                     and event.tool_name == ENTER_PLAN_MODE_NAME
                 ):
-                    self._enter_plan_mode(event)
+                    self._enter_plan_mode(event, turn_state)
 
                 if (
                     isinstance(event, AgentFinished)
                     and event.stopped
-                    and self._sm.current_mode is AgentMode.PLAN
+                    and turn_state.is_plan
                 ):
                     # The loop reports the denied tool generically; in a
                     # plan turn that denial *is* the plan decision.
@@ -579,28 +575,25 @@ class SessionManager:
                         stopped=True,
                     )
 
-                if isinstance(event, AgentFinished):
-                    finished_normally = not event.stopped
-                elif isinstance(event, AgentCancelled):
-                    finished_normally = False
-
                 yield event
-
-            if finished_normally and not self._sm.is_plan:
-                self._sm.mark_finished()
         finally:
             # The live list dies with the turn; keep its last contents
             # for display.  A turn closed after a todo_write ran but
             # before the update frame was emitted still shows the last
             # list, and the next turn clears it.
             self._todos_snapshot = turn_state.todos.items
+            # The finished turn's mode is the next turn's intent: an
+            # unapproved plan stays open, an approved one does not.
+            self._sm.next_pending_mode = turn_state.mode
+            self._sm.mark_finished()
 
     async def cancel_turn(self) -> list[ToolCallEnd]:
         """Record a cancelled turn, repair state, and persist it.
 
-        The state machine keeps the mode it was in — a plan cancelled
-        mid-approval stays open, so the next message resumes planning
-        instead of dropping to execution.  It repairs the in-memory
+        The turn's final mode is already recorded as the next turn's
+        intent — a plan cancelled mid-approval stays open, so the next
+        message resumes planning instead of dropping to execution.  It
+        repairs the in-memory
         context: the partial messages stay so the next turn can continue
         from them, a dangling assistant ``tool_use`` is answered with a
         cancelled ``tool_result``, and a cancellation marker is appended
@@ -844,23 +837,22 @@ class SessionManager:
     # Plan mode entry
     # ------------------------------------------------------------------
 
-    def _enter_plan_mode(self, event: ToolCallEnd) -> None:
-        """Sync the cross-turn machine after a successful plan entry.
+    def _enter_plan_mode(
+        self, event: ToolCallEnd, turn_state: AgentLoopState,
+    ) -> None:
+        """Mirror a successful plan entry into the cross-turn intent.
 
         The tool itself has already flipped the turn state into PLAN and
-        spent its cycle.  This handler only moves the machine (a
-        successful result is the model's request; the user's decision
-        remains the later ``propose_plan`` gate) and pins gating to
-        MANUAL for the research phase.  Nothing is registered or
-        deregistered: availability is evaluated per call, so the next
-        request already refuses the EXECUTE-only tools.
+        spent its cycle.  This handler records that as the next turn's
+        mode (a successful result is the model's request; the user's
+        decision remains the later ``propose_plan`` gate) and pins
+        gating to MANUAL.  The gating flip notifies observers, so the
+        web label follows the entry.  Nothing is registered or
+        deregistered: availability is evaluated per call.
         """
         if event.result is None or not event.result.success:
             return
-        if self._sm.current_mode is not AgentMode.EXECUTING:
-            return
-        if not self._sm.transition(AgentMode.PLAN):
-            return
+        self._sm.next_pending_mode = turn_state.mode
         self._pin_manual_for_plan()
 
     def _pin_manual_for_plan(self) -> None:
@@ -876,19 +868,22 @@ class SessionManager:
     # Plan proposal
     # ------------------------------------------------------------------
 
-    def _arm_execution(self) -> None:
-        """Sync the cross-turn machine after an approved proposal.
+    def _arm_execution(self, turn_state: AgentLoopState) -> None:
+        """Mirror an approved proposal into the cross-turn intent.
 
-        The tool itself has already flipped the turn state to EXECUTE;
-        this handler moves the machine only.  Called after the approved
-        ``propose_plan`` call completes — a successful result *is* the
-        approval, since the tool only runs when the gate granted it.
+        The tool itself has already flipped the turn state to EXECUTE.
+        This handler records that as the next turn's mode and notifies
+        observers so the web label and gating state update.  Called
+        after the approved ``propose_plan`` call completes — a
+        successful result *is* the approval, since the tool only runs
+        when the gate granted it.
         """
-        if self._sm.current_mode is not AgentMode.PLAN:
-            return
-        self._sm.transition(AgentMode.EXECUTING)
+        self._sm.next_pending_mode = turn_state.mode
+        self._sm.notify_observers()
 
-    def _finish_proposal(self, event: ToolCallEnd) -> None:
+    def _finish_proposal(
+        self, event: ToolCallEnd, turn_state: AgentLoopState,
+    ) -> None:
         """Switch to execution after an approved proposal.
 
         A denied or feedback-redirected call never runs, so a successful
@@ -898,7 +893,7 @@ class SessionManager:
         """
         if event.result is None or not event.result.success:
             return
-        self._arm_execution()
+        self._arm_execution(turn_state)
 
     # ------------------------------------------------------------------
     # The turn-reset warning
@@ -919,15 +914,13 @@ class SessionManager:
     # ------------------------------------------------------------------
 
     def _leave_plan_mode(self) -> None:
-        """Drop an open plan and any armed ``/plan`` flag.
+        """Drop the cross-turn plan intent.
 
         Plan mode is conversation-scoped: switching conversations (or
-        sessions) must not carry a plan — or a pending plan flag — into
-        another transcript.  Observers are notified when a plan was
-        open; the switch paths broadcast a fresh ``hello`` regardless.
+        sessions) must not carry a plan into another transcript.  The
+        switch paths broadcast a fresh ``hello`` regardless.
         """
-        self._sm.clear_plan_pending()
-        self._sm.leave_plan()
+        self._sm.next_pending_mode = MODE_EXECUTE
 
     # ==================================================================
     # Conversation management
