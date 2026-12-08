@@ -2555,15 +2555,15 @@ class TestDynamicToolSchemas:
             parameters = {"type": "object", "properties": {}}
 
             async def execute(self, **kwargs) -> ToolResult:
-                if "late_tool" not in registry:
-                    registry.register(LateTool())
+                if manager.get("late_tool") is None:
+                    manager.register(LateTool())
                 return ToolResult(
                     tool_name="register_late_tool",
                     success=True,
                     output="registered",
                 )
 
-        registry.register(RegisteringTool())
+        manager.register(RegisteringTool())
         llm = MockLLMProvider(
             responses=[
                 _make_llm_response(
