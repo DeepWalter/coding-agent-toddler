@@ -18,8 +18,9 @@ AgentLoopState`, so a ``enter_plan_mode`` earlier in the same assistant
 message is seen by the calls after it.
 
 The loop checks availability before the permission gate (so an
-unavailable ``propose_plan`` never opens an approval card), and the
-executor checks it again as defense in depth.
+unavailable ``propose_plan`` never opens an approval card), and
+:meth:`~toddler.agent.tool_manager.ToolManager.execute` checks it again
+as defense in depth.
 """
 
 from __future__ import annotations

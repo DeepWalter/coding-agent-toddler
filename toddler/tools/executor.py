@@ -44,15 +44,11 @@ if checkpointing was skipped / unavailable.
 class ToolExecutor:
     """Executes a tool call, with a checkpoint taken before a mutating one.
 
-    It enforces availability, not permissions.  The agent loop decides
-    whether a call may run — over the shared
-    :class:`~toddler.tools.policy.PermissionManager` and its pause channel
-    — and hands the answer down; the executor runs what the gate cleared.
-    An ``unavailable_reason`` hook is checked again here as defense in
-    depth, so a direct caller cannot run a tool the current mode refuses
-    (and an unavailable call never checkpoints).  Permission gating is
-    still the caller's job: a caller with no hook gets exactly what it
-    passes.
+    It runs what the gate cleared and takes the checkpoint the caller's
+    decision orders.  Availability and permission are the
+    :class:`~toddler.agent.tool_manager.ToolManager`'s job: the executor
+    reads no tier and checks no mode, so a direct caller gets exactly
+    what it passes.
 
     Parameters
     ----------
@@ -60,9 +56,6 @@ class ToolExecutor:
         The tool registry to resolve tool names from.
     checkpoint_cb : CheckpointCallback | None
         Pre-execution hook for creating checkpoints before mutating tools.
-    unavailable_reason : Callable[[str], str | None] | None
-        Answers why a call may not run in the current mode, or ``None``
-        when it may.
     """
 
     def __init__(
@@ -70,11 +63,9 @@ class ToolExecutor:
         registry: ToolRegistry,
         *,
         checkpoint_cb: CheckpointCallback | None = None,
-        unavailable_reason: Callable[[str], str | None] | None = None,
     ) -> None:
         self._registry = registry
         self._checkpoint_cb = checkpoint_cb
-        self._unavailable_reason = unavailable_reason
 
     async def execute(
         self,
@@ -110,20 +101,6 @@ class ToolExecutor:
                 output="",
                 error=f"Unknown tool: '{call.tool_name}'",
             )
-
-        # --- availability (defense in depth) ---
-        # The loop refuses an unavailable call before the gate, so this
-        # only fires for a direct caller.  No checkpoint: nothing runs.
-        if self._unavailable_reason is not None:
-            reason = self._unavailable_reason(call.tool_name)
-            if reason is not None:
-                return ToolResult(
-                    tool_id=call.tool_id,
-                    tool_name=call.tool_name,
-                    success=False,
-                    output="",
-                    error=reason,
-                )
 
         params = call.parameters
 
