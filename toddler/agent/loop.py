@@ -35,16 +35,11 @@ from toddler.agent.events import (
 from toddler.agent.handler import create_handler
 from toddler.agent.loop_state import AgentLoopState
 from toddler.agent.stop_conditions import StopConditionChecker
-from toddler.agent.tool_availability import ToolAvailabilityPolicy
+from toddler.agent.tool_manager import ToolDecision, ToolManager
 from toddler.config.models import TurnConfig
 from toddler.llm import Message, MessageBlock, TokenUsage
 from toddler.tools.base import MODE_EXECUTE, ToolCall, ToolResult
-from toddler.tools.policy import (
-    Decision,
-    Permission,
-    PermissionManager,
-    blocked_message,
-)
+from toddler.tools.policy import Decision, blocked_message
 from toddler.tools.prompts import (
     DEFAULT_SINGLE_CHOICES,
     AnswerVerdict,
@@ -59,8 +54,6 @@ if TYPE_CHECKING:
     from toddler.config.settings import Settings
     from toddler.context.manager import ContextManager
     from toddler.llm.base import BaseLLMProvider
-    from toddler.tools.executor import ToolExecutor
-    from toddler.tools.registry import ToolRegistry
 
 logger = logging.getLogger(__name__)
 
@@ -147,29 +140,6 @@ class _PendingApproval:
         self.event.set()
 
 
-@dataclass(frozen=True)
-class _Verdict:
-    """The gate's answer for one call: what it does, and what was decided.
-
-    The tier rides with the decision because the executor orders its
-    checkpoint by it — one classification per call, and the pause and the
-    execution cannot disagree about what was asked.
-    """
-
-    permission: Permission | None   # None: the classification raised
-    decision: Decision
-
-    @property
-    def mutating(self) -> bool:
-        """Whether the executor should checkpoint before running.
-
-        A tier that could not be read counts as mutating: the call is
-        about to run on an approval, and the safe direction is a
-        checkpoint it may not have needed.
-        """
-        return self.permission is None or self.permission.is_mutating
-
-
 class _CallEffect(Enum):
     """What one call's outcome means for the rest of the turn.
 
@@ -216,64 +186,41 @@ class AgentLoop:
     Runs as an async generator yielding :class:`AgentEvent` objects.  The
     CLI layer (Phase 5) iterates over these to drive the display.
 
-    Permission gating is done *inline* in the loop body so that
-    :class:`AgentPaused` events can be yielded naturally — this gate is
-    the only one a call passes.  :class:`ToolExecutor` runs what the gate
-    clears, and is told whether the call mutates so it can take the
-    checkpoint first.
+    The loop owns the turn and the pause: permission gating is done
+    *inline* in the loop body so that :class:`AgentPaused` events can be
+    yielded naturally — this gate is the only one a call passes.
+    :class:`ToolManager` decides what a call means and executes it,
+    checkpointing what the decision says mutates.
 
     Parameters
     ----------
     llm_provider:
         The LLM backend.
-    tool_registry:
-        Registry of available tools.
-    tool_executor:
-        Executor that runs tool calls — handed the gate's classification,
-        so it can checkpoint a mutating call before running it.
+    tool_manager:
+        The tool boundary: schemas, availability, decisions, call
+        prompts, and execution.
     settings:
         Resolved settings (limits, permissions, etc.).
     context:
         :class:`ContextManager` that owns the message buffer, system prompt
         building, token tracking, compaction, and persistence coordination.
-    availability:
-        The mode/todo rules the static prompt cannot carry without going
-        stale.  Checked before the permission gate, so an unavailable
-        ``propose_plan`` never opens an approval card.  Defaults to a
-        policy over *tool_registry* alone (tests and direct
-        constructions).
     """
 
     def __init__(
         self,
         llm_provider: BaseLLMProvider,
-        tool_registry: ToolRegistry,
-        tool_executor: ToolExecutor,
+        tool_manager: ToolManager,
         settings: Settings,
         *,
         context: ContextManager,
-        permission_manager: PermissionManager,
-        availability: ToolAvailabilityPolicy | None = None,
     ) -> None:
         self._llm = llm_provider
-        self._registry = tool_registry
-        self._executor = tool_executor
+        self._tools = tool_manager
         self._settings = settings
-
-        # Dynamic availability — the mode/todo rules the static prompt
-        # cannot carry without going stale.
-        self._availability = availability or ToolAvailabilityPolicy(
-            tool_registry,
-        )
 
         # Single context object — handles prompt building, window tracking,
         # compaction, and persistence.
         self._ctx = context
-
-        # Shared permission manager — live reference so mode changes
-        # (e.g. /mode auto) take effect immediately without rebuilding
-        # the agent loop.
-        self._perm_mgr = permission_manager
 
         # Confirmation/answer gate — the live pause, if any.  See
         # _execute_with_gating for the protocol.  One call at a time; the
@@ -319,11 +266,11 @@ class AgentLoop:
             a tool-call round carries no title, so the answer round after
             it must ask again.  Once received, later requests omit it.
         state:
-            The turn's live mode, todos, and plan-entry count.  The
-            session creates it and writes the mode at transitions; the
-            loop only reads it — for availability (per call) and for the
-            request reminder (per request).  A direct caller without a
-            session gets a fresh EXECUTE state.
+            The turn's live mode, todos, plan-entry count, and gating.
+            The session creates one per turn; the control tools write it
+            and the loop reads it — for availability (per call) and for
+            the request reminder (per request).  A direct caller without
+            a session gets a fresh EXECUTE state.
         """
         state = state or AgentLoopState(mode=MODE_EXECUTE)
 
@@ -362,7 +309,7 @@ class AgentLoop:
             # The registry never changes during a conversation, so these
             # schemas serialize to the same bytes on every request — the
             # stability is what keeps the provider's prefix cache warm.
-            tools = self._registry.to_api_schemas()
+            tools = self._tools.to_api_schemas()
 
             # The context builds the request envelope: it compacts first,
             # then appends the live mode/todo reminder to a copy of the
@@ -641,7 +588,7 @@ class AgentLoop:
             # refused outright, so it can never grow an approval card the
             # user would be asked to decide.  The refusal is an ordinary
             # failed result — the model reads it and changes course.
-            reason = self._availability.unavailable_reason(
+            reason = self._tools.unavailable_reason(
                 call.tool_name, state,
             )
             result: ToolResult
@@ -657,13 +604,12 @@ class AgentLoop:
                 effect = _CallEffect.CONTINUE
             else:
                 # --- permission gating ---
-                # The verdict is reached once here and handed to the
+                # The decision is reached once here and handed to the
                 # executor below, so the pause and the execution can never
                 # disagree about what was asked — and the tier rides with
                 # it, so the executor never classifies the call a second
                 # time.
-                verdict = self._decision_for(call)
-                tool = self._registry.get(call.tool_name)
+                decision = self._tools.decision_for(call, state)
 
                 # --- pause / execute ---
                 # Every call reaches the same gate.  A normal ASK yields
@@ -672,13 +618,13 @@ class AgentLoop:
                 # array.  The channel opens before the event is yielded so
                 # an answer that arrives immediately has somewhere to
                 # land.  A denial never pauses: there is nothing to ask.
-                if verdict.decision is Decision.ASK:
+                if decision.decision is Decision.ASK:
                     try:
                         # ASK implies the registry has the tool — an
                         # unknown name is allowed straight through to the
-                        # executor's error — so the tool builds the card
-                        # the user answers from.
-                        prompt = tool.build_call_prompt(**call.parameters)
+                        # executor's error — so the manager builds the
+                        # card the user answers from.
+                        prompt = self._tools.build_call_prompt(call)
                     except Exception as exc:
                         # Arguments the tool cannot present (an ask_user
                         # call with the wrong shape) never reach the user:
@@ -705,7 +651,7 @@ class AgentLoop:
                                 tool_id=call.tool_id,
                             )
                             result, effect = await self._execute_with_gating(
-                                call, verdict,
+                                call, decision, state,
                             )
                         finally:
                             # A generator closed at the yield never reaches
@@ -715,7 +661,7 @@ class AgentLoop:
                                 self._pending = None
                 else:
                     result, effect = await self._execute_with_gating(
-                        call, verdict,
+                        call, decision, state,
                     )
 
             yield ToolCallEnd(
@@ -784,9 +730,12 @@ class AgentLoop:
     # ==================================================================
 
     async def _execute_with_gating(
-        self, call: ToolCall, verdict: _Verdict
+        self,
+        call: ToolCall,
+        decision: ToolDecision,
+        state: AgentLoopState,
     ) -> tuple[ToolResult, _CallEffect]:
-        """Execute *call* under *verdict* and say what it means for the turn.
+        """Execute *call* under *decision* and say what it means for the turn.
 
         For :attr:`Decision.ASK` the caller (the ``run()`` loop body) has
         already opened a :class:`_PendingApproval` and yielded
@@ -809,13 +758,11 @@ class AgentLoop:
         a denial.  Policy refusals continue the turn: the user did not
         speak.
 
-        A call that does reach the executor takes the verdict's own answer
+        A call that does reach the executor takes the decision's own answer
         about whether it mutates: that is what orders the checkpoint.
         """
-        decision = verdict.decision
-
         # Unknown tool — produce error result directly.
-        tool = self._registry.get(call.tool_name)
+        tool = self._tools.get(call.tool_name)
         if tool is None:
             return ToolResult(
                 tool_id=call.tool_id,
@@ -825,7 +772,7 @@ class AgentLoop:
                 error=f"Unknown tool: '{call.tool_name}'",
             ), _CallEffect.CONTINUE
 
-        if decision is Decision.DENY:
+        if decision.decision is Decision.DENY:
             logger.warning(
                 "Blocked restricted call: %s", call.tool_name
             )
@@ -838,9 +785,9 @@ class AgentLoop:
             ), _CallEffect.CONTINUE
 
         # Nothing to ask — go straight to execution.
-        if decision is Decision.ALLOW:
-            return await self._executor.execute(
-                call, mutating=verdict.mutating
+        if decision.decision is Decision.ALLOW:
+            return await self._tools.execute(
+                call, state=state, decision=decision,
             ), _CallEffect.CONTINUE
 
         # The channel the pause opened.  It stays on the loop until the
@@ -890,8 +837,11 @@ class AgentLoop:
                 }
             else:
                 extra_params = None
-            result = await self._executor.execute(
-                call, mutating=verdict.mutating, extra_params=extra_params
+            result = await self._tools.execute(
+                call,
+                state=state,
+                decision=decision,
+                extra_params=extra_params,
             )
             return result, _CallEffect.CONTINUE
 
@@ -967,25 +917,3 @@ class AgentLoop:
             output="",
             error="User denied permission to execute this tool.",
         ), _CallEffect.DENIED
-
-    def _decision_for(self, call: ToolCall) -> _Verdict:
-        """The gate's verdict on *call*, with the tier it was read from.
-
-        Both halves are the tool's own answer — its tier, and where its
-        files live — so a tool that classifies dynamically (``shell``,
-        ``git_branch``) is judged on this call rather than on its class.
-        An unclassifiable call asks: a policy that cannot place a call
-        has not cleared it.
-        """
-        tool = self._registry.get(call.tool_name)
-        if tool is None:
-            return _Verdict(None, Decision.ALLOW)   # the executor errors
-        try:
-            perm = tool.get_permission(**call.parameters)
-            scope = tool.get_file_scope(**call.parameters)
-        except Exception:
-            logger.exception(
-                "Could not classify %s — asking", call.tool_name
-            )
-            return _Verdict(None, Decision.ASK)
-        return _Verdict(perm, self._perm_mgr.decide(perm, scope))

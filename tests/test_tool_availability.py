@@ -17,6 +17,7 @@ from toddler.agent.tool_availability import (
     MAX_PLAN_ENTRIES_PER_TURN,
     ToolAvailabilityPolicy,
 )
+from toddler.agent.tool_manager import ToolDecision, ToolManager
 from toddler.config.settings import Settings
 from toddler.context.builder import _EXECUTE_ONLY_TOOLS, _PLAN_ONLY_TOOLS
 from toddler.llm.base import BaseLLMProvider
@@ -32,8 +33,8 @@ from toddler.tools.base import (
     ToolCall,
     ToolResult,
 )
-from toddler.tools.executor import ToolExecutor
 from toddler.tools.plan import ENTER_PLAN_MODE_NAME, PROPOSE_PLAN_NAME
+from toddler.tools.policy import Decision, Permission
 from toddler.tools.prompts import PromptAnswer
 from toddler.tools.todo import (
     TODO_TOOL_NAME,
@@ -213,7 +214,7 @@ def test_only_enter_plan_mode_is_capped():
 
 
 # ---------------------------------------------------------------------------
-# Executor enforcement (defense in depth)
+# Manager enforcement (defense in depth)
 # ---------------------------------------------------------------------------
 
 
@@ -221,6 +222,7 @@ class _RecordingTool(BaseTool):
     name = "recording"
     description = "Records whether it ran."
     parameters = {"type": "object", "properties": {}}
+    available_modes = frozenset({MODE_PLAN})
 
     def __init__(self) -> None:
         super().__init__()
@@ -232,22 +234,20 @@ class _RecordingTool(BaseTool):
 
 
 @pytest.mark.asyncio
-async def test_the_executor_refuses_without_running_or_checkpointing():
+async def test_the_manager_refuses_without_running_or_checkpointing():
     tool = _RecordingTool()
     registry = create_default_registry()
     registry.register(tool)
     checkpoints: list[str] = []
 
-    executor = ToolExecutor(
+    manager = ToolManager(
         registry,
         checkpoint_cb=lambda t, params: checkpoints.append(t.name) or "ckpt",
-        unavailable_reason=lambda name: (
-            "not available in PLAN mode" if name == tool.name else None
-        ),
     )
-    result = await executor.execute(
+    result = await manager.execute(
         ToolCall(tool_id="c1", tool_name=tool.name, parameters={}),
-        mutating=True,
+        state=_state(mode=MODE_EXECUTE),
+        decision=ToolDecision(Permission.WRITE, Decision.ASK),
     )
 
     assert result.success is False
@@ -258,17 +258,16 @@ async def test_the_executor_refuses_without_running_or_checkpointing():
 
 
 @pytest.mark.asyncio
-async def test_the_executor_runs_an_available_call():
+async def test_the_manager_runs_an_available_call():
     tool = _RecordingTool()
     registry = create_default_registry()
     registry.register(tool)
-    executor = ToolExecutor(
-        registry, unavailable_reason=lambda name: None,
-    )
+    manager = ToolManager(registry)
 
-    result = await executor.execute(
+    result = await manager.execute(
         ToolCall(tool_id="c1", tool_name=tool.name, parameters={}),
-        mutating=False,
+        state=_state(mode=MODE_PLAN),
+        decision=ToolDecision(Permission.READ, Decision.ALLOW),
     )
 
     assert result.success is True

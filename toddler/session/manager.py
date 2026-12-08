@@ -22,7 +22,7 @@ from toddler.agent.events import (
 )
 from toddler.agent.loop import AgentLoop
 from toddler.agent.loop_state import AgentLoopState
-from toddler.agent.tool_availability import ToolAvailabilityPolicy
+from toddler.agent.tool_manager import ToolManager
 from toddler.checkpoint import create_checkpoint_callback
 from toddler.checkpoint.manager import CheckpointManager
 from toddler.checkpoint.models import (
@@ -44,7 +44,6 @@ from toddler.session.state_machine import AgentMode, AgentStateMachine
 from toddler.session.storage import StorageManager
 from toddler.tools import create_default_registry
 from toddler.tools.base import MODE_EXECUTE, MODE_PLAN, ToolResult
-from toddler.tools.executor import ToolExecutor
 from toddler.tools.plan import ENTER_PLAN_MODE_NAME, PROPOSE_PLAN_NAME
 from toddler.tools.policy import (
     FileScopePolicy,
@@ -139,20 +138,17 @@ class SessionManager:
             restricted=settings.restricted_paths,
         )
 
-        # Build tool system.  Every tool is always registered — the
+        # Build the tool system.  Every tool is always registered — the
         # serialized list is part of the provider's cached prefix and must
         # never change mid-conversation.
-        self._registry = create_default_registry(
-            scope_policy=self._scope_policy,
-            todo_state=self._todo_state,
-        )
-        self._availability = ToolAvailabilityPolicy(self._registry)
-        self._executor = ToolExecutor(
-            self._registry,
+        self._tool_manager = ToolManager(
+            create_default_registry(
+                scope_policy=self._scope_policy,
+                todo_state=self._todo_state,
+            ),
             checkpoint_cb=create_checkpoint_callback(
                 ckpt_manager=self._ckpt_mgr,
             ),
-            unavailable_reason=self._unavailable_reason,
         )
 
         # Current session + context (set via resolve())
@@ -537,6 +533,7 @@ class SessionManager:
             mode=self._sm.get_mode_hint(),
             todos=self._todo_state,
             plan_entries=int(self._sm.is_plan),
+            permission_manager=self._perm_mgr,
         )
 
         # --- Collect prior conversation summaries ---
@@ -919,21 +916,8 @@ class SessionManager:
         self._arm_execution()
 
     # ------------------------------------------------------------------
-    # Availability (defense in depth) and the turn-reset warning
+    # The turn-reset warning
     # ------------------------------------------------------------------
-
-    def _unavailable_reason(self, tool_name: str) -> str | None:
-        """Availability for the executor's defense-in-depth check.
-
-        The loop checks against the live turn state before the permission
-        gate; this closure is the same rule for a direct executor caller.
-        Outside a turn there is no state to judge against — and no calls
-        are made there — so it allows.
-        """
-        state = self._loop_state
-        if state is None:
-            return None
-        return self._availability.unavailable_reason(tool_name, state)
 
     @property
     def todo_reset_warning(self) -> bool:
@@ -1251,12 +1235,9 @@ class SessionManager:
         if self._agent_impl is None:
             self._agent_impl = AgentLoop(
                 llm_provider=self._llm,
-                tool_registry=self._registry,
-                tool_executor=self._executor,
+                tool_manager=self._tool_manager,
                 settings=self._settings,
                 context=self._ctx,
-                permission_manager=self._perm_mgr,
-                availability=self._availability,
             )
         return self._agent_impl
 

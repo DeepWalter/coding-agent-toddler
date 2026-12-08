@@ -251,9 +251,8 @@ class TestAgentLoopRecordUsageIntegration:
     async def test_record_usage_called_after_assistant_append(self):
         """After a successful LLM call, the context baseline is updated."""
         from toddler.agent.loop import AgentLoop
+        from toddler.agent.tool_manager import ToolManager
         from toddler.config.settings import Settings
-        from toddler.tools.executor import ToolExecutor
-        from toddler.tools.policy import PermissionManager
         from toddler.tools.registry import ToolRegistry
 
         # Mock LLM that returns a single text response.
@@ -279,9 +278,7 @@ class TestAgentLoopRecordUsageIntegration:
         provider = SingleResponseProvider()
         ctx = ContextManager(provider, config=TurnConfig(spec="gpt-4"))
         loop = AgentLoop(
-            provider, ToolRegistry(), ToolExecutor(ToolRegistry()),
-            settings, context=ctx,
-            permission_manager=PermissionManager(),
+            provider, ToolManager(ToolRegistry()), settings, context=ctx,
         )
 
         # Drain the run.
@@ -297,10 +294,10 @@ class TestAgentLoopRecordUsageIntegration:
     async def test_record_usage_tracks_multiple_turns(self):
         """Each LLM response updates the baseline for incremental growth."""
         from toddler.agent.loop import AgentLoop
+        from toddler.agent.tool_manager import ToolManager
         from toddler.config.settings import Settings
         from toddler.tools.base import BaseTool, ToolResult
-        from toddler.tools.executor import ToolExecutor
-        from toddler.tools.policy import Permission, PermissionManager
+        from toddler.tools.policy import Permission
         from toddler.tools.registry import ToolRegistry
 
         # Simulates: first call tool_use → second call end_turn.
@@ -365,8 +362,7 @@ class TestAgentLoopRecordUsageIntegration:
         provider = MultiTurnProvider()
         ctx = ContextManager(provider, config=TurnConfig(spec="gpt-4"))
         loop = AgentLoop(
-            provider, registry, ToolExecutor(registry), settings, context=ctx,
-            permission_manager=PermissionManager(),
+            provider, ToolManager(registry), settings, context=ctx,
         )
 
         events = []

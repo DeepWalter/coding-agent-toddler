@@ -26,8 +26,9 @@ from toddler.agent.events import (
     ToolUseStart,
 )
 from toddler.agent.handler import NonStreamHandler, StreamHandler
-from toddler.agent.loop import AgentLoop, _CallEffect, _Verdict
+from toddler.agent.loop import AgentLoop, _CallEffect
 from toddler.agent.loop_state import AgentLoopState
+from toddler.agent.tool_manager import ToolDecision, ToolManager
 from toddler.config.settings import Settings
 from toddler.context.manager import ContextManager
 from toddler.llm import (
@@ -331,9 +332,9 @@ def registry() -> ToolRegistry:
 
 
 @pytest.fixture
-def executor(registry) -> ToolExecutor:
-    """Executor that does not gate — AgentLoop is the only gate."""
-    return ToolExecutor(registry)
+def manager(registry) -> ToolManager:
+    """The tool boundary the loop talks to."""
+    return ToolManager(registry)
 
 
 @pytest.fixture
@@ -345,15 +346,13 @@ def conv_ctx() -> ContextManager:
 
 
 @pytest.fixture
-def loop(registry, executor, settings, conv_ctx) -> AgentLoop:
+def loop(manager, settings, conv_ctx) -> AgentLoop:
     """AgentLoop with mock LLM, echo & failing tools, default settings."""
     return AgentLoop(
         llm_provider=MockLLMProvider(),
-        tool_registry=registry,
-        tool_executor=executor,
+        tool_manager=manager,
         settings=settings,
         context=conv_ctx,
-        permission_manager=PermissionManager(),
     )
 
 
@@ -378,7 +377,7 @@ async def _collect_events(gen: AsyncIterator) -> list:
 class TestSimpleTextResponse:
     """Agent loop with a plain-text (end_turn) LLM response."""
 
-    async def test_single_text_response(self, registry, executor, settings, conv_ctx):
+    async def test_single_text_response(self, registry, manager, settings, conv_ctx):
         llm = MockLLMProvider(
             responses=[
                 _make_llm_response(
@@ -387,7 +386,7 @@ class TestSimpleTextResponse:
                 ),
             ]
         )
-        loop = AgentLoop(llm, registry, executor, settings, context=conv_ctx, permission_manager=PermissionManager())
+        loop = AgentLoop(llm, manager, settings, context=conv_ctx)
         events = await _collect_events(loop.run("Hi!", config=TEST_TURN_CONFIG))
 
         assert len(events) >= 2
@@ -396,14 +395,14 @@ class TestSimpleTextResponse:
         assert isinstance(events[-1], AgentFinished)
         assert events[-1].reason == "LLM finished its turn."
 
-    async def test_no_text_response(self, registry, executor, settings, conv_ctx):
+    async def test_no_text_response(self, registry, manager, settings, conv_ctx):
         """LLM returns end_turn with no text content."""
         llm = MockLLMProvider(
             responses=[
                 _make_llm_response(text="", stop_reason="end_turn"),
             ]
         )
-        loop = AgentLoop(llm, registry, executor, settings, context=conv_ctx, permission_manager=PermissionManager())
+        loop = AgentLoop(llm, manager, settings, context=conv_ctx)
         events = await _collect_events(loop.run("Hi!", config=TEST_TURN_CONFIG))
 
         # No ContentDelta when text is empty.
@@ -419,7 +418,7 @@ class TestSimpleTextResponse:
 class TestToolCalls:
     """Agent loop with tool_use LLM responses."""
 
-    async def test_single_tool_call(self, registry, executor, settings, conv_ctx):  # noqa: E501
+    async def test_single_tool_call(self, registry, manager, settings, conv_ctx):  # noqa: E501
         llm = MockLLMProvider(
             responses=[
                 _make_llm_response(
@@ -437,7 +436,7 @@ class TestToolCalls:
                 ),
             ]
         )
-        loop = AgentLoop(llm, registry, executor, settings, context=conv_ctx, permission_manager=PermissionManager())
+        loop = AgentLoop(llm, manager, settings, context=conv_ctx)
         events = await _collect_events(loop.run("Echo please", config=TEST_TURN_CONFIG))
 
         # Should have: ToolCallStart, ToolCallEnd, ContentDelta, AgentFinished
@@ -462,7 +461,7 @@ class TestToolCalls:
         # LLM should have been called twice.
         assert llm.call_count == 2
 
-    async def test_multiple_tool_calls_in_one_response(self, registry, executor, settings, conv_ctx):
+    async def test_multiple_tool_calls_in_one_response(self, registry, manager, settings, conv_ctx):
         """LLM requests multiple tools in one response."""
         llm = MockLLMProvider(
             responses=[
@@ -480,7 +479,7 @@ class TestToolCalls:
                 _make_llm_response(text="All done", stop_reason="end_turn"),
             ]
         )
-        loop = AgentLoop(llm, registry, executor, settings, context=conv_ctx, permission_manager=PermissionManager())
+        loop = AgentLoop(llm, manager, settings, context=conv_ctx)
         events = await _collect_events(loop.run("Double echo", config=TEST_TURN_CONFIG))
 
         starts = [e for e in events if isinstance(e, ToolCallStart)]
@@ -498,7 +497,7 @@ class TestToolCalls:
 class TestErrorRecovery:
     """Tool errors are fed back to the LLM as is_error=True."""
 
-    async def test_failing_tool_error_fed_back(self, registry, executor, settings, conv_ctx):
+    async def test_failing_tool_error_fed_back(self, registry, manager, settings, conv_ctx):
         llm = MockLLMProvider(
             responses=[
                 _make_llm_response(
@@ -510,7 +509,7 @@ class TestErrorRecovery:
                 _make_llm_response(text="I'll try something else", stop_reason="end_turn"),
             ]
         )
-        loop = AgentLoop(llm, registry, executor, settings, context=conv_ctx, permission_manager=PermissionManager())
+        loop = AgentLoop(llm, manager, settings, context=conv_ctx)
         events = await _collect_events(loop.run("Do something", config=TEST_TURN_CONFIG))
 
         ends = [e for e in events if isinstance(e, ToolCallEnd)]
@@ -527,7 +526,7 @@ class TestErrorRecovery:
         assert tool_block.is_error is True
         assert "Simulated failure" in tool_block.tool_result_content
 
-    async def test_unknown_tool_error(self, registry, executor, settings, conv_ctx):
+    async def test_unknown_tool_error(self, registry, manager, settings, conv_ctx):
         """Calling a tool not in the registry should produce an error result."""
         llm = MockLLMProvider(
             responses=[
@@ -540,7 +539,7 @@ class TestErrorRecovery:
                 _make_llm_response(text="Ok, I'll adapt", stop_reason="end_turn"),
             ]
         )
-        loop = AgentLoop(llm, registry, executor, settings, context=conv_ctx, permission_manager=PermissionManager())
+        loop = AgentLoop(llm, manager, settings, context=conv_ctx)
         events = await _collect_events(loop.run("Try unknown tool", config=TEST_TURN_CONFIG))
 
         ends = [e for e in events if isinstance(e, ToolCallEnd)]
@@ -548,7 +547,7 @@ class TestErrorRecovery:
         assert not ends[0].result.success
         assert "Unknown tool" in ends[0].result.error
 
-    async def test_llm_call_error(self, registry, executor, settings, conv_ctx):
+    async def test_llm_call_error(self, registry, manager, settings, conv_ctx):
         """When the LLM call itself raises, RecoverableAgentError + AgentFinished are yielded."""
 
         class FailingLLM(MockLLMProvider):
@@ -559,7 +558,7 @@ class TestErrorRecovery:
             ):
                 raise RuntimeError("API connection lost")
 
-        loop = AgentLoop(FailingLLM(), registry, executor, settings, context=conv_ctx, permission_manager=PermissionManager())
+        loop = AgentLoop(FailingLLM(), manager, settings, context=conv_ctx)
         events = await _collect_events(loop.run("Hi", config=TEST_TURN_CONFIG))
 
         errors = [e for e in events if isinstance(e, AgentError)]
@@ -579,7 +578,7 @@ class TestErrorRecovery:
 class TestPermissionGating:
     """AgentPaused is yielded when a WRITE tool needs confirmation."""
 
-    async def test_write_tool_yields_agent_paused(self, registry, executor, settings, conv_ctx):
+    async def test_write_tool_yields_agent_paused(self, registry, manager, settings, conv_ctx):
         """A WRITE tool should always pause the loop for confirmation."""
         llm = MockLLMProvider(
             responses=[
@@ -594,7 +593,7 @@ class TestPermissionGating:
                 _make_llm_response(text="Written!", stop_reason="end_turn"),
             ]
         )
-        loop = AgentLoop(llm, registry, executor, settings, context=conv_ctx, permission_manager=PermissionManager())
+        loop = AgentLoop(llm, manager, settings, context=conv_ctx)
 
         gen = loop.run("Write this down", config=TEST_TURN_CONFIG)
         events: list = []
@@ -629,7 +628,7 @@ class TestPermissionGating:
         assert "Wrote:" in ends[0].result.output
 
     async def test_cancel_write_tool_ends_the_turn(
-        self, registry, executor, settings, conv_ctx,
+        self, registry, manager, settings, conv_ctx,
     ):
         """Cancelling a pause ends the turn with a cancelled result.
 
@@ -650,7 +649,7 @@ class TestPermissionGating:
                 _make_llm_response(text="Ok, I won't write", stop_reason="end_turn"),
             ]
         )
-        loop = AgentLoop(llm, registry, executor, settings, context=conv_ctx, permission_manager=PermissionManager())
+        loop = AgentLoop(llm, manager, settings, context=conv_ctx)
 
         gen = loop.run("Write this", config=TEST_TURN_CONFIG)
         events = []
@@ -671,7 +670,7 @@ class TestPermissionGating:
         # The turn ended at the pause — the model never got a second call.
         assert llm.call_count == 1
 
-    async def test_read_tool_auto_approves(self, registry, executor, settings, conv_ctx):
+    async def test_read_tool_auto_approves(self, registry, manager, settings, conv_ctx):
         """READ tools should not trigger AgentPaused."""
         llm = MockLLMProvider(
             responses=[
@@ -686,7 +685,7 @@ class TestPermissionGating:
                 _make_llm_response(text="Done", stop_reason="end_turn"),
             ]
         )
-        loop = AgentLoop(llm, registry, executor, settings, context=conv_ctx, permission_manager=PermissionManager())
+        loop = AgentLoop(llm, manager, settings, context=conv_ctx)
         events = await _collect_events(loop.run("Echo test", config=TEST_TURN_CONFIG))
 
         paused = [e for e in events if isinstance(e, AgentPaused)]
@@ -701,7 +700,7 @@ class TestPermissionMode:
         return PermissionManager()
 
     async def test_write_tool_auto_approves_in_auto_mode(
-        self, registry, executor, settings, conv_ctx, perm_mgr,
+        self, registry, manager, settings, conv_ctx, perm_mgr,
     ):
         """In AUTO mode, WRITE tools should NOT pause for confirmation."""
         perm_mgr.set_mode(PermissionMode.AUTO)
@@ -719,11 +718,14 @@ class TestPermissionMode:
             ]
         )
         loop = AgentLoop(
-            llm, registry, executor, settings,
-            context=conv_ctx, permission_manager=perm_mgr,
+            llm, manager, settings,
+            context=conv_ctx,
         )
 
-        gen = loop.run("Write this", config=TEST_TURN_CONFIG)
+        state = AgentLoopState(
+            mode=MODE_EXECUTE, permission_manager=perm_mgr,
+        )
+        gen = loop.run("Write this", config=TEST_TURN_CONFIG, state=state)
         events = []
         async for event in gen:
             events.append(event)
@@ -740,7 +742,7 @@ class TestPermissionMode:
         assert ends[0].result.success
 
     async def test_dangerous_tool_still_pauses_in_auto_mode(
-        self, registry, executor, settings, conv_ctx, perm_mgr,
+        self, registry, manager, settings, conv_ctx, perm_mgr,
     ):
         """In AUTO mode, SHELL_DANGEROUS tools still pause."""
         perm_mgr.set_mode(PermissionMode.AUTO)
@@ -758,11 +760,16 @@ class TestPermissionMode:
             ]
         )
         loop = AgentLoop(
-            llm, registry, executor, settings,
-            context=conv_ctx, permission_manager=perm_mgr,
+            llm, manager, settings,
+            context=conv_ctx,
         )
 
-        gen = loop.run("Delete everything", config=TEST_TURN_CONFIG)
+        state = AgentLoopState(
+            mode=MODE_EXECUTE, permission_manager=perm_mgr,
+        )
+        gen = loop.run(
+            "Delete everything", config=TEST_TURN_CONFIG, state=state,
+        )
         events = []
         async for event in gen:
             events.append(event)
@@ -776,7 +783,7 @@ class TestPermissionMode:
         assert "dangerous_cmd" in paused[0].prompt.description
 
     async def test_write_tool_pauses_in_manual_mode(
-        self, registry, executor, settings, conv_ctx, perm_mgr,
+        self, registry, manager, settings, conv_ctx, perm_mgr,
     ):
         """In MANUAL mode, WRITE tools should pause (current behavior)."""
         perm_mgr.set_mode(PermissionMode.MANUAL)
@@ -794,11 +801,14 @@ class TestPermissionMode:
             ]
         )
         loop = AgentLoop(
-            llm, registry, executor, settings,
-            context=conv_ctx, permission_manager=perm_mgr,
+            llm, manager, settings,
+            context=conv_ctx,
         )
 
-        gen = loop.run("Write this", config=TEST_TURN_CONFIG)
+        state = AgentLoopState(
+            mode=MODE_EXECUTE, permission_manager=perm_mgr,
+        )
+        gen = loop.run("Write this", config=TEST_TURN_CONFIG, state=state)
         events = []
         async for event in gen:
             events.append(event)
@@ -811,7 +821,7 @@ class TestPermissionMode:
         assert len(paused) == 1  # WRITE still pauses in MANUAL mode
 
     async def test_explicit_manual_mode_pauses_for_write(
-        self, registry, executor, settings, conv_ctx,
+        self, registry, manager, settings, conv_ctx,
     ):
         """When MANUAL mode is explicitly set, WRITE tools pause."""
         perm_mgr = PermissionManager()
@@ -830,11 +840,13 @@ class TestPermissionMode:
             ]
         )
         loop = AgentLoop(
-            llm, registry, executor, settings, context=conv_ctx,
-            permission_manager=perm_mgr,
+            llm, manager, settings, context=conv_ctx,
         )
 
-        gen = loop.run("Write this", config=TEST_TURN_CONFIG)
+        state = AgentLoopState(
+            mode=MODE_EXECUTE, permission_manager=perm_mgr,
+        )
+        gen = loop.run("Write this", config=TEST_TURN_CONFIG, state=state)
         events = []
         async for event in gen:
             events.append(event)
@@ -896,16 +908,16 @@ class TestFileScopeGating:
             policy = FileScopePolicy(workspace, (".env",))
             registry = ToolRegistry()
             registry.register(PathTool(scope_policy=policy))
-            perm_mgr = PermissionManager(mode)
-            executor = ToolExecutor(registry)
+            state = AgentLoopState(
+                mode=MODE_EXECUTE,
+                permission_manager=PermissionManager(mode),
+            )
             return AgentLoop(
                 MockLLMProvider(responses=responses),
-                registry,
-                executor,
+                ToolManager(registry),
                 settings,
                 context=conv_ctx,
-                permission_manager=perm_mgr,
-            )
+            ), state
 
         return build
 
@@ -928,8 +940,12 @@ class TestFileScopeGating:
         """No pause: there is nothing to ask.  A restricted path is
         refused whatever the mode, so approving is not an option the user
         is offered."""
-        loop = make_loop(workspace, self._responses(str(workspace / ".env")), mode)
-        events = await _collect_events(loop.run("Read .env", config=TEST_TURN_CONFIG))
+        loop, state = make_loop(
+            workspace, self._responses(str(workspace / ".env")), mode,
+        )
+        events = await _collect_events(
+            loop.run("Read .env", config=TEST_TURN_CONFIG, state=state),
+        )
 
         assert not [e for e in events if isinstance(e, AgentPaused)]
 
@@ -943,9 +959,13 @@ class TestFileScopeGating:
     async def test_an_external_file_pauses(self, make_loop, workspace, mode):
         """Outside the workspace is the user's call — in AUTO too, where
         the agent is otherwise trusted to run on its own."""
-        loop = make_loop(workspace, self._responses("/etc/hosts"), mode)
+        loop, state = make_loop(
+            workspace, self._responses("/etc/hosts"), mode,
+        )
 
-        gen = loop.run("Read /etc/hosts", config=TEST_TURN_CONFIG)
+        gen = loop.run(
+            "Read /etc/hosts", config=TEST_TURN_CONFIG, state=state,
+        )
         events = []
         async for event in gen:
             events.append(event)
@@ -965,8 +985,12 @@ class TestFileScopeGating:
 
     async def test_a_workspace_file_runs_unasked(self, make_loop, workspace):
         """The fast path: nothing changed for a call inside the workspace."""
-        loop = make_loop(workspace, self._responses(str(workspace / "notes.txt")))
-        events = await _collect_events(loop.run("Read notes", config=TEST_TURN_CONFIG))
+        loop, state = make_loop(
+            workspace, self._responses(str(workspace / "notes.txt")),
+        )
+        events = await _collect_events(
+            loop.run("Read notes", config=TEST_TURN_CONFIG, state=state),
+        )
 
         assert not [e for e in events if isinstance(e, AgentPaused)]
         ends = [e for e in events if isinstance(e, ToolCallEnd)]
@@ -1055,14 +1079,12 @@ class TestCheckpointOnWrite:
 
         registry = ToolRegistry()
         registry.register(RecordingTool(log, tier=tier))
-        executor = ToolExecutor(registry, checkpoint_cb=checkpoint)
+        manager = ToolManager(registry, checkpoint_cb=checkpoint)
         return AgentLoop(
             MockLLMProvider(responses=responses),
-            registry,
-            executor,
+            manager,
             settings,
             context=conv_ctx,
-            permission_manager=PermissionManager(),
         )
 
     @staticmethod
@@ -1122,14 +1144,12 @@ class TestApprovalChannel:
     must not become the next call's) and no shorter (a front-end answers
     on a task of its own, after the loop has resumed and is waiting)."""
 
-    def _loop(self, registry, executor, settings, conv_ctx, responses):
+    def _loop(self, registry, manager, settings, conv_ctx, responses):
         return AgentLoop(
             MockLLMProvider(responses=responses),
-            registry,
-            executor,
+            manager,
             settings,
             context=conv_ctx,
-            permission_manager=PermissionManager(),
         )
 
     @staticmethod
@@ -1142,13 +1162,13 @@ class TestApprovalChannel:
         )
 
     async def test_an_answer_arriving_after_the_loop_resumed_lands(
-        self, registry, executor, settings, conv_ctx
+        self, registry, manager, settings, conv_ctx
     ):
         """The browser answers from its socket task, so the loop has
         resumed and is waiting on the channel before the click lands —
         the shape the CLI never shows, since it asks the user from inside
         the consumer loop and resumes only afterwards."""
-        loop = self._loop(registry, executor, settings, conv_ctx, [
+        loop = self._loop(registry, manager, settings, conv_ctx, [
             self._write_response("from the browser"),
             _make_llm_response(text="Done", stop_reason="end_turn"),
         ])
@@ -1174,12 +1194,12 @@ class TestApprovalChannel:
         assert ends[0].result.success
 
     async def test_a_late_answer_does_not_answer_the_next_call(
-        self, registry, executor, settings, conv_ctx
+        self, registry, manager, settings, conv_ctx
     ):
         """Two gated calls in one turn: approving the first must leave the
         second still a question.  A channel that stayed answered — or an
         answer read off the next call's channel — would run it unasked."""
-        loop = self._loop(registry, executor, settings, conv_ctx, [
+        loop = self._loop(registry, manager, settings, conv_ctx, [
             _make_llm_response(
                 tool_blocks=[
                     _make_tool_use_block("c1", "write_stuff", {"content": "one"}),
@@ -1221,12 +1241,12 @@ class TestApprovalChannel:
         assert loop._pending is None
 
     async def test_a_gated_call_with_no_channel_is_not_run(
-        self, registry, executor, settings, conv_ctx
+        self, registry, manager, settings, conv_ctx
     ):
         """A call that reaches the gate with no channel opened for it is a
         bug in the loop, not a question.  It must not run, and must not
         fall back on whatever the previous call left behind."""
-        loop = self._loop(registry, executor, settings, conv_ctx, [])
+        loop = self._loop(registry, manager, settings, conv_ctx, [])
         # An answered call's leftovers, if any, must not reach this one.
         loop.answer_tool_call("", [PromptAnswer(choice=0)])
 
@@ -1236,7 +1256,8 @@ class TestApprovalChannel:
                 tool_name="write_stuff",
                 parameters={"content": "unapproved"},
             ),
-            _Verdict(Permission.WRITE, Decision.ASK),
+            ToolDecision(Permission.WRITE, Decision.ASK),
+            AgentLoopState(mode=MODE_EXECUTE),
         )
 
         assert not result.success
@@ -1253,7 +1274,7 @@ class TestApprovalChannel:
 class TestStopConditions:
     """AgentLoop respects max_iterations."""
 
-    async def test_max_iterations_stops_loop(self, registry, executor, settings, conv_ctx):
+    async def test_max_iterations_stops_loop(self, registry, manager, settings, conv_ctx):
         """When the LLM keeps requesting tools, max_iterations caps it."""
         # Each response requests a tool, so the loop will keep going.
         tool_response = _make_llm_response(
@@ -1264,7 +1285,7 @@ class TestStopConditions:
         )
 
         llm = MockLLMProvider(responses=[tool_response] * 10)
-        loop = AgentLoop(llm, registry, executor, settings, context=conv_ctx, permission_manager=PermissionManager())
+        loop = AgentLoop(llm, manager, settings, context=conv_ctx)
         events = await _collect_events(
             loop.run("Loop forever", config=TEST_TURN_CONFIG, max_iterations=3)
         )
@@ -1274,7 +1295,7 @@ class TestStopConditions:
         assert "max_iterations" in finishes[0].reason.lower() or \
             "maximum iterations" in finishes[0].reason.lower()
 
-    async def test_tool_use_with_empty_calls_stops(self, registry, executor, settings, conv_ctx):
+    async def test_tool_use_with_empty_calls_stops(self, registry, manager, settings, conv_ctx):
         """LLM says tool_use but provides no tool blocks — should stop."""
         llm = MockLLMProvider(
             responses=[
@@ -1284,7 +1305,7 @@ class TestStopConditions:
                 ),
             ]
         )
-        loop = AgentLoop(llm, registry, executor, settings, context=conv_ctx, permission_manager=PermissionManager())
+        loop = AgentLoop(llm, manager, settings, context=conv_ctx)
         events = await _collect_events(loop.run("Do something", config=TEST_TURN_CONFIG))
 
         finishes = [e for e in events if isinstance(e, AgentFinished)]
@@ -1300,7 +1321,7 @@ class TestStopConditions:
 class TestContextManager:
     """The LLM receives the full conversation history."""
 
-    async def test_tool_results_appear_in_next_call(self, registry, executor, settings, conv_ctx):
+    async def test_tool_results_appear_in_next_call(self, registry, manager, settings, conv_ctx):
         llm = MockLLMProvider(
             responses=[
                 _make_llm_response(
@@ -1314,7 +1335,7 @@ class TestContextManager:
                 _make_llm_response(text="Complete", stop_reason="end_turn"),
             ]
         )
-        loop = AgentLoop(llm, registry, executor, settings, context=conv_ctx, permission_manager=PermissionManager())
+        loop = AgentLoop(llm, manager, settings, context=conv_ctx)
         await _collect_events(loop.run("Test context", config=TEST_TURN_CONFIG))
 
         # Second call should include: system, user, assistant (tool_use), tool
@@ -1429,14 +1450,14 @@ class TestContextManager:
         assert [m.role for m in msgs] == ["system", "user", "assistant", "user"]
         assert msgs[-1].content == "[The previous turn was cancelled by the user.]"
 
-    async def test_system_prompt_is_built_by_context(self, registry, executor, settings, conv_ctx):  # noqa: E501
+    async def test_system_prompt_is_built_by_context(self, registry, manager, settings, conv_ctx):  # noqa: E501
         """The system prompt is assembled by ContextManager.prepare_turn()."""
         llm = MockLLMProvider(
             responses=[
                 _make_llm_response(text="Ok", stop_reason="end_turn"),
             ]
         )
-        loop = AgentLoop(llm, registry, executor, settings, context=conv_ctx, permission_manager=PermissionManager())
+        loop = AgentLoop(llm, manager, settings, context=conv_ctx)
         await _collect_events(loop.run("Hi", config=TEST_TURN_CONFIG))
 
         first_msgs = llm.messages_history[0]
@@ -1569,12 +1590,12 @@ class TestCancelMidStream:
     output in the context — the next turn can continue from it."""
 
     async def test_partial_text_kept_in_context(
-        self, registry, executor, settings, conv_ctx,
+        self, registry, manager, settings, conv_ctx,
     ):
         llm = SlowStreamLLM("Partial response that never finishes")
         loop = AgentLoop(
-            llm, registry, executor, settings,
-            context=conv_ctx, permission_manager=PermissionManager(),
+            llm, manager, settings,
+            context=conv_ctx,
         )
 
         events = []
@@ -1620,7 +1641,7 @@ class TestCancelMidStream:
 class TestMultiIteration:
     """The loop correctly chains multiple LLM → tool → LLM rounds."""
 
-    async def test_three_rounds(self, registry, executor, settings, conv_ctx):
+    async def test_three_rounds(self, registry, manager, settings, conv_ctx):
         """Three rounds of tool calls before finishing."""
         llm = MockLLMProvider(
             responses=[
@@ -1639,7 +1660,7 @@ class TestMultiIteration:
                 _make_llm_response(text="Final answer", stop_reason="end_turn"),
             ]
         )
-        loop = AgentLoop(llm, registry, executor, settings, context=conv_ctx, permission_manager=PermissionManager())
+        loop = AgentLoop(llm, manager, settings, context=conv_ctx)
         events = await _collect_events(loop.run("Multi-round", config=TEST_TURN_CONFIG))
 
         starts = [e for e in events if isinstance(e, ToolCallStart)]
@@ -1661,7 +1682,7 @@ class TestCallDescription:
     """The required call-description param rides through the whole loop."""
 
     async def test_prompt_shows_it_and_the_call_still_runs(
-        self, registry, executor, settings, conv_ctx
+        self, registry, manager, settings, conv_ctx
     ):
         """``WriteTool`` declares nothing of its own, so the param the
         model wrote is what the card shows, with no per-tool wiring.  It
@@ -1685,7 +1706,7 @@ class TestCallDescription:
                 _make_llm_response(text="Written!", stop_reason="end_turn"),
             ]
         )
-        loop = AgentLoop(llm, registry, executor, settings, context=conv_ctx, permission_manager=PermissionManager())
+        loop = AgentLoop(llm, manager, settings, context=conv_ctx)
         events: list = []
 
         async for event in loop.run("Write this down", config=TEST_TURN_CONFIG):
@@ -1731,17 +1752,17 @@ class TestUserQuestions:
         return reg
 
     @pytest.fixture
-    def question_executor(self, question_registry) -> ToolExecutor:
-        return ToolExecutor(question_registry)
+    def question_manager(self, question_registry) -> ToolManager:
+        return ToolManager(question_registry)
 
-    def _loop(self, llm, registry, executor, settings, conv_ctx):
+    def _loop(self, llm, manager, settings, conv_ctx):
         return AgentLoop(
-            llm, registry, executor, settings,
-            context=conv_ctx, permission_manager=PermissionManager(),
+            llm, manager, settings,
+            context=conv_ctx,
         )
 
     async def test_answers_are_returned_as_the_tool_result(
-        self, question_registry, question_executor, settings, conv_ctx,
+        self, question_registry, question_manager, settings, conv_ctx,
     ):
         llm = MockLLMProvider(responses=[
             _make_llm_response(
@@ -1755,7 +1776,7 @@ class TestUserQuestions:
             _make_llm_response(text="Done", stop_reason="end_turn"),
         ])
         loop = self._loop(
-            llm, question_registry, question_executor, settings, conv_ctx,
+            llm, question_manager, settings, conv_ctx,
         )
 
         events = []
@@ -1795,7 +1816,7 @@ class TestUserQuestions:
         assert "Redis" in tool_messages[-1].blocks[-1].tool_result_content
 
     async def test_an_other_answer_carries_the_users_text(
-        self, question_registry, question_executor, settings, conv_ctx,
+        self, question_registry, question_manager, settings, conv_ctx,
     ):
         llm = MockLLMProvider(responses=[
             _make_llm_response(
@@ -1809,7 +1830,7 @@ class TestUserQuestions:
             _make_llm_response(text="Done", stop_reason="end_turn"),
         ])
         loop = self._loop(
-            llm, question_registry, question_executor, settings, conv_ctx,
+            llm, question_manager, settings, conv_ctx,
         )
 
         other_index = -1
@@ -1839,7 +1860,7 @@ class TestUserQuestions:
         ]
 
     async def test_auto_mode_still_pauses_for_an_answer(
-        self, question_registry, question_executor, settings, conv_ctx,
+        self, question_registry, question_manager, settings, conv_ctx,
     ):
         """The pause is input, not a risk decision: AUTO must not skip it."""
         llm = MockLLMProvider(responses=[
@@ -1854,14 +1875,19 @@ class TestUserQuestions:
             _make_llm_response(text="Done", stop_reason="end_turn"),
         ])
         loop = AgentLoop(
-            llm, question_registry, question_executor, settings,
+            llm, question_manager, settings,
             context=conv_ctx,
-            permission_manager=PermissionManager(PermissionMode.AUTO),
         )
 
         pauses = []
         ends = []
-        async for event in loop.run("Ask", config=TEST_TURN_CONFIG):
+        state = AgentLoopState(
+            mode=MODE_EXECUTE,
+            permission_manager=PermissionManager(PermissionMode.AUTO),
+        )
+        async for event in loop.run(
+            "Ask", config=TEST_TURN_CONFIG, state=state,
+        ):
             if (
                 isinstance(event, AgentPaused)
                 and event.prompt.choices.type is ChoiceType.QUESTION
@@ -1878,7 +1904,7 @@ class TestUserQuestions:
         assert ends[0].result.success
 
     async def test_invalid_arguments_do_not_pause(
-        self, question_registry, question_executor, settings, conv_ctx,
+        self, question_registry, question_manager, settings, conv_ctx,
     ):
         llm = MockLLMProvider(responses=[
             _make_llm_response(
@@ -1892,7 +1918,7 @@ class TestUserQuestions:
             _make_llm_response(text="Done", stop_reason="end_turn"),
         ])
         loop = self._loop(
-            llm, question_registry, question_executor, settings, conv_ctx,
+            llm, question_manager, settings, conv_ctx,
         )
 
         events = await _collect_events(
@@ -1906,7 +1932,7 @@ class TestUserQuestions:
         assert "Invalid ask_user call" in ends[0].result.error
 
     async def test_stale_and_malformed_answers_are_rejected(
-        self, question_registry, question_executor, settings, conv_ctx,
+        self, question_registry, question_manager, settings, conv_ctx,
     ):
         llm = MockLLMProvider(responses=[
             _make_llm_response(
@@ -1920,7 +1946,7 @@ class TestUserQuestions:
             _make_llm_response(text="Done", stop_reason="end_turn"),
         ])
         loop = self._loop(
-            llm, question_registry, question_executor, settings, conv_ctx,
+            llm, question_manager, settings, conv_ctx,
         )
 
         async for event in loop.run("Ask", config=TEST_TURN_CONFIG):
@@ -1948,7 +1974,7 @@ class TestUserQuestions:
             ) is False
 
     async def test_cancelling_the_questions_ends_the_turn(
-        self, question_registry, question_executor, settings, conv_ctx,
+        self, question_registry, question_manager, settings, conv_ctx,
     ):
         """A cancelled question set is the user deciding not to answer —
         the turn ends there, so the model cannot guess in-turn."""
@@ -1964,7 +1990,7 @@ class TestUserQuestions:
             _make_llm_response(text="Done", stop_reason="end_turn"),
         ])
         loop = self._loop(
-            llm, question_registry, question_executor, settings, conv_ctx,
+            llm, question_manager, settings, conv_ctx,
         )
 
         events = []
@@ -1997,7 +2023,7 @@ class TestUserQuestions:
         assert llm.call_count == 1
 
     async def test_two_asks_in_one_response_pause_twice(
-        self, question_registry, question_executor, settings, conv_ctx,
+        self, question_registry, question_manager, settings, conv_ctx,
     ):
         payload = _question_payload()
         llm = MockLLMProvider(responses=[
@@ -2015,7 +2041,7 @@ class TestUserQuestions:
             _make_llm_response(text="Done", stop_reason="end_turn"),
         ])
         loop = self._loop(
-            llm, question_registry, question_executor, settings, conv_ctx,
+            llm, question_manager, settings, conv_ctx,
         )
 
         asked: list[str] = []
@@ -2032,7 +2058,7 @@ class TestUserQuestions:
         assert asked == ["q1", "q2"]
 
     async def test_closing_the_generator_clears_the_channel(
-        self, question_registry, question_executor, settings, conv_ctx,
+        self, question_registry, question_manager, settings, conv_ctx,
     ):
         llm = MockLLMProvider(responses=[
             _make_llm_response(
@@ -2045,7 +2071,7 @@ class TestUserQuestions:
             ),
         ])
         loop = self._loop(
-            llm, question_registry, question_executor, settings, conv_ctx,
+            llm, question_manager, settings, conv_ctx,
         )
 
         gen = loop.run("Ask", config=TEST_TURN_CONFIG)
@@ -2077,11 +2103,11 @@ class TestChoiceLevels:
         return reg
 
     @pytest.fixture
-    def level_executor(self, level_registry) -> ToolExecutor:
-        return ToolExecutor(level_registry)
+    def level_manager(self, level_registry) -> ToolManager:
+        return ToolManager(level_registry)
 
     async def test_feedback_refuses_the_call_and_continues(
-        self, level_registry, level_executor, settings, conv_ctx,
+        self, level_registry, level_manager, settings, conv_ctx,
     ):
         """Feedback is a redirect, not a deny: the call does not run, its
         words reach the model, and the turn keeps going."""
@@ -2097,8 +2123,8 @@ class TestChoiceLevels:
             _make_llm_response(text="Done", stop_reason="end_turn"),
         ])
         loop = AgentLoop(
-            llm, level_registry, level_executor, settings,
-            context=conv_ctx, permission_manager=PermissionManager(),
+            llm, level_manager, settings,
+            context=conv_ctx,
         )
 
         events = []
@@ -2127,7 +2153,7 @@ class TestChoiceLevels:
         assert not finished[0].stopped
 
     async def test_approve_is_refused_without_an_approve_row(
-        self, level_registry, level_executor, settings, conv_ctx,
+        self, level_registry, level_manager, settings, conv_ctx,
     ):
         """A deny-only gate denies one call, which is the whole message —
         so the turn ends with the denial result waiting for the user."""
@@ -2143,8 +2169,8 @@ class TestChoiceLevels:
             _make_llm_response(text="Done", stop_reason="end_turn"),
         ])
         loop = AgentLoop(
-            llm, level_registry, level_executor, settings,
-            context=conv_ctx, permission_manager=PermissionManager(),
+            llm, level_manager, settings,
+            context=conv_ctx,
         )
 
         events = []
@@ -2182,13 +2208,13 @@ class TestTurnStopping:
         return reg
 
     @pytest.fixture
-    def stop_executor(self, stop_registry) -> ToolExecutor:
-        return ToolExecutor(stop_registry)
+    def stop_manager(self, stop_registry) -> ToolManager:
+        return ToolManager(stop_registry)
 
-    def _loop(self, llm, registry, executor, settings, conv_ctx):
+    def _loop(self, llm, manager, settings, conv_ctx):
         return AgentLoop(
-            llm, registry, executor, settings,
-            context=conv_ctx, permission_manager=PermissionManager(),
+            llm, manager, settings,
+            context=conv_ctx,
         )
 
     @staticmethod
@@ -2198,7 +2224,7 @@ class TestTurnStopping:
         return tools[0]
 
     async def test_every_call_denied_ends_the_turn(
-        self, stop_registry, stop_executor, settings, conv_ctx,
+        self, stop_registry, stop_manager, settings, conv_ctx,
     ):
         llm = MockLLMProvider(responses=[
             _make_llm_response(
@@ -2211,7 +2237,7 @@ class TestTurnStopping:
             _make_llm_response(text="Done", stop_reason="end_turn"),
         ])
         loop = self._loop(
-            llm, stop_registry, stop_executor, settings, conv_ctx,
+            llm, stop_manager, settings, conv_ctx,
         )
 
         events = []
@@ -2237,7 +2263,7 @@ class TestTurnStopping:
         assert all(b.is_error for b in blocks)
 
     async def test_one_approved_call_keeps_the_turn_alive(
-        self, stop_registry, stop_executor, settings, conv_ctx,
+        self, stop_registry, stop_manager, settings, conv_ctx,
     ):
         """Deny does not short-circuit: an approval elsewhere in the
         message means the turn continues with both results."""
@@ -2252,7 +2278,7 @@ class TestTurnStopping:
             _make_llm_response(text="Done", stop_reason="end_turn"),
         ])
         loop = self._loop(
-            llm, stop_registry, stop_executor, settings, conv_ctx,
+            llm, stop_manager, settings, conv_ctx,
         )
 
         events = []
@@ -2277,7 +2303,7 @@ class TestTurnStopping:
         assert llm.call_count == 2
 
     async def test_cancel_mid_batch_skips_the_rest(
-        self, stop_registry, stop_executor, settings, conv_ctx,
+        self, stop_registry, stop_manager, settings, conv_ctx,
     ):
         """Approving one call and cancelling the next ends the turn at
         the cancel; the untouched calls are answered, never asked."""
@@ -2293,7 +2319,7 @@ class TestTurnStopping:
             _make_llm_response(text="Done", stop_reason="end_turn"),
         ])
         loop = self._loop(
-            llm, stop_registry, stop_executor, settings, conv_ctx,
+            llm, stop_manager, settings, conv_ctx,
         )
 
         pauses = 0
@@ -2330,7 +2356,7 @@ class TestTurnStopping:
         assert blocks[1].is_error and blocks[2].is_error
 
     async def test_turn_cancel_mid_batch_keeps_finished_results(
-        self, stop_registry, stop_executor, settings, conv_ctx,
+        self, stop_registry, stop_manager, settings, conv_ctx,
     ):
         """A turn cancelled mid-batch keeps the results that already
         landed; the cancel repair then answers only the calls that did
@@ -2346,7 +2372,7 @@ class TestTurnStopping:
             ),
         ])
         loop = self._loop(
-            llm, stop_registry, stop_executor, settings, conv_ctx,
+            llm, stop_manager, settings, conv_ctx,
         )
 
         gen = loop.run("Write", config=TEST_TURN_CONFIG)
@@ -2385,12 +2411,12 @@ class TestTurnStopping:
         ]
 
     async def test_policy_denial_does_not_end_the_turn(
-        self, stop_registry, stop_executor, settings, conv_ctx,
+        self, stop_registry, stop_manager, settings, conv_ctx,
     ):
         """A blocked restricted call is the policy speaking, not the
         user — it never counts toward an all-denied stop."""
         loop = self._loop(
-            MockLLMProvider(), stop_registry, stop_executor,
+            MockLLMProvider(), stop_manager,
             settings, conv_ctx,
         )
         result, effect = await loop._execute_with_gating(
@@ -2399,7 +2425,8 @@ class TestTurnStopping:
                 tool_name="feedback_gate",
                 parameters={"content": "x"},
             ),
-            _Verdict(Permission.WRITE, Decision.DENY),
+            ToolDecision(Permission.WRITE, Decision.DENY),
+            AgentLoopState(mode=MODE_EXECUTE),
         )
         assert not result.success
         assert effect is _CallEffect.CONTINUE
@@ -2409,7 +2436,7 @@ class TestDynamicToolSchemas:
     """The tool list is rebuilt for every request, not once per run."""
 
     async def test_tool_registered_mid_turn_reaches_next_request(
-        self, registry, executor, settings, conv_ctx,
+        self, registry, manager, settings, conv_ctx,
     ):
         class LateTool(BaseTool):
             name = "late_tool"
@@ -2450,8 +2477,8 @@ class TestDynamicToolSchemas:
             ]
         )
         loop = AgentLoop(
-            llm, registry, executor, settings,
-            context=conv_ctx, permission_manager=PermissionManager(),
+            llm, manager, settings,
+            context=conv_ctx,
         )
         await _collect_events(
             loop.run("register please", config=TEST_TURN_CONFIG),
@@ -2472,16 +2499,15 @@ class TestRequestReminder:
     """
 
     async def test_the_loop_sends_the_reminder_but_stores_none(
-        self, registry, executor, settings, conv_ctx,
+        self, registry, manager, settings, conv_ctx,
     ):
         todos = TodoState()
         todos.replace((TodoItem("Do the thing", TodoStatus.PENDING),))
         state = AgentLoopState(mode=MODE_EXECUTE, todos=todos)
         llm = MockLLMProvider()
         loop = AgentLoop(
-            llm, registry, executor, settings,
+            llm, manager, settings,
             context=conv_ctx,
-            permission_manager=PermissionManager(),
         )
         await _collect_events(loop.run(
             "hello", config=TEST_TURN_CONFIG, state=state,
@@ -2494,13 +2520,12 @@ class TestRequestReminder:
             assert "Current mode: EXECUTE. Todo list:" not in message.content
 
     async def test_a_run_without_a_state_uses_execute(
-        self, registry, executor, settings, conv_ctx,
+        self, registry, manager, settings, conv_ctx,
     ):
         llm = MockLLMProvider()
         loop = AgentLoop(
-            llm, registry, executor, settings,
+            llm, manager, settings,
             context=conv_ctx,
-            permission_manager=PermissionManager(),
         )
         await _collect_events(loop.run("hello", config=TEST_TURN_CONFIG))
 
@@ -2549,7 +2574,7 @@ class TestAvailabilityPreGate:
         tool = _PlanOnlyWriteTool()
         registry = ToolRegistry()
         registry.register(tool)
-        executor = ToolExecutor(registry)
+        manager = ToolManager(registry)
         llm = MockLLMProvider(
             responses=[
                 _make_llm_response(
@@ -2560,9 +2585,8 @@ class TestAvailabilityPreGate:
             ]
         )
         loop = AgentLoop(
-            llm, registry, executor, settings,
+            llm, manager, settings,
             context=conv_ctx,
-            permission_manager=PermissionManager(),
         )
 
         # The default state is EXECUTE, so the PLAN-only tool is refused.
@@ -2588,7 +2612,7 @@ class TestAvailabilityPreGate:
         tool = _PlanOnlyWriteTool()
         registry = ToolRegistry()
         registry.register(tool)
-        executor = ToolExecutor(registry)
+        manager = ToolManager(registry)
         llm = MockLLMProvider(
             responses=[
                 _make_llm_response(
@@ -2599,9 +2623,8 @@ class TestAvailabilityPreGate:
             ]
         )
         loop = AgentLoop(
-            llm, registry, executor, settings,
+            llm, manager, settings,
             context=conv_ctx,
-            permission_manager=PermissionManager(),
         )
 
         gen = loop.run(
