@@ -2,8 +2,7 @@
 
 The system prompt and the tool registry are static for the whole
 conversation; this object carries what changes while the loop runs.  The
-session creates it per turn, the session writes the mode at the two
-transitions, and the ``todo_write`` tool writes the list; the loop only
+session creates it per turn, the control tools write it, and the loop
 reads it.
 
 ``mode`` is always ``MODE_EXECUTE`` or ``MODE_PLAN``.  The machine's
@@ -18,6 +17,7 @@ from dataclasses import dataclass, field
 
 from toddler.context.reminders import plan_mode_reminder, todo_reminder
 from toddler.tools.base import MODE_PLAN
+from toddler.tools.policy import PermissionManager, PermissionMode
 from toddler.tools.todo import TodoState, has_unfinished_todos
 
 __all__ = ["AgentLoopState"]
@@ -25,16 +25,29 @@ __all__ = ["AgentLoopState"]
 
 @dataclass
 class AgentLoopState:
-    """Mode, todos, and plan entries for one turn.
+    """Mode, todos, plan entries, and gating for one turn.
 
-    ``todos`` is the session's shared :class:`TodoState`: the object
-    outlives the turn so the statically registered ``todo_write`` tool
-    keeps its target, while the contents are reset at every turn start.
+    ``todos`` is the turn's live list — a fresh :class:`TodoState` per
+    turn, written by the ``todo_write`` tool.  ``permission_manager`` is
+    the session's shared manager, so the gating mode read here is the
+    same one ``/mode`` writes.
     """
 
     mode: str
     todos: TodoState = field(default_factory=TodoState)
     plan_entries: int = 0
+    permission_manager: PermissionManager = field(
+        default_factory=PermissionManager, repr=False,
+    )
+
+    @property
+    def permission_mode(self) -> PermissionMode:
+        """The live gating mode — the session's manager, not a copy."""
+        return self.permission_manager.mode
+
+    @permission_mode.setter
+    def permission_mode(self, mode: PermissionMode) -> None:
+        self.permission_manager.set_mode(mode)
 
     @property
     def has_open_todos(self) -> bool:
