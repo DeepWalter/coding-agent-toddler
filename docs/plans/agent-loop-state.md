@@ -1,5 +1,16 @@
 # Turn-Scoped AgentLoopState
 
+> **Revision — superseded by `docs/plans/agent-state.md`.**  The state is
+> no longer per-turn or session-built.  `AgentState` (was
+> `AgentLoopState`) is constructed and owned by `AgentLoop`, survives
+> every turn, carries the gating mode, and notifies observers once per
+> atomic update.  `AgentLoop.run()` no longer takes a state; it resets
+> only the turn-scoped values (todos and `plan_entries`).  The session
+> keeps no `_todos_snapshot`, no `next_pending_mode`, and no plan
+> handlers — the loop emits `TodoUpdate`, and `SessionStateMachine`
+> tracks only IDLE/RUNNING/FINISHED.  The per-turn model described below
+> is superseded where it disagrees.
+
 ## Context
 
 The static-prefix refactor made the system prompt and tool registry stable

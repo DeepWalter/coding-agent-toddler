@@ -1,5 +1,20 @@
 # Tool-Driven Plan Mode
 
+> **Revision 7 — agent-owned state; tool-applied gating.**  The
+> agent-state refactor (`docs/plans/agent-state.md`) replaced the
+> turn-scoped model: `AgentState` is long-lived and owned by
+> `AgentLoop`, so mode, gating, and plan intent survive every turn
+> without the session mirroring them.  `next_pending_mode` is gone —
+> `SessionStateMachine` is lifecycle-only — and so is the session's todo
+> snapshot.  `enter_plan_mode` calls `state.enter_plan()` (PLAN +
+> MANUAL, one notification); `propose_plan` applies EXECUTE and the
+> granted gating mode in one `state.update`.  The loop no longer flips
+> gating after an approved call: it resolves the `APPROVE_AUTO` row into
+> a `PermissionMode` and injects it as the tool's private
+> `permission_mode` argument, so the tool performs the change inside
+> `execute`.  Tools receive the state as `agent_state`; the loop emits
+> `TodoUpdate` and the plan-rejection finish.
+
 > **Revision 6 — session lifecycle, cross-turn intent.** The state
 > machine no longer models PLAN/EXECUTE.  `SessionStateMachine` (was
 > `AgentStateMachine`) tracks only `SessionMode.IDLE` / `RUNNING` /

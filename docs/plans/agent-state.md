@@ -1,5 +1,15 @@
 # AgentState
 
+> **Landed.** The four commits below are in: `AgentMode` in
+> `tools/base.py`; `AgentState` moved to `agent/state.py` and owned by
+> `AgentLoop`; the session reduced to lifecycle plus manual
+> interventions; `propose_plan` applying the granted gating mode inside
+> `execute`.  Two details settled during implementation: the private
+> tool keyword is `agent_state` (renamed from `loop_state`), and
+> `process_turn(force_plan=True)` enters PLAN before `begin_turn()` so
+> the first state broadcast already reads PLAN instead of flashing the
+> old label first.
+
 ## Context
 
 The ToolManager refactor gave the loop one tool boundary, but the agent's
@@ -187,7 +197,7 @@ async def execute_gated(
 
 For a granted ASK, `permission_mode` (when not `None`) joins `answers` /
 `parsed_questions` in the private `extra_params`; it never appears in the
-schema or the stored call. Every call still receives `loop_state=state`.
+schema or the stored call. Every call still receives `agent_state=state`.
 
 ### `AgentLoop`
 
@@ -248,11 +258,12 @@ class EnterPlanModeTool(BaseTool):
     available_modes = frozenset({AgentMode.EXECUTE})
 
     async def execute(
-        self, *, loop_state: AgentState | None = None,
+        self, *, agent_state: AgentState | None = None,
     ) -> ToolResult:
-        if loop_state is None:
+        if agent_state is None:
             return _no_turn_state(self.name)
-        loop_state.enter_plan()
+        agent_state.enter_plan()
+        agent_state.plan_entries += 1
         return ToolResult(...research contract...)
 
 
@@ -262,13 +273,13 @@ class ProposePlanTool(BaseTool):
 
     async def execute(
         self, title: object, plan_markdown: object, *,
-        loop_state: AgentState | None = None,
+        agent_state: AgentState | None = None,
         permission_mode: PermissionMode | None = None,
     ) -> ToolResult:
-        if loop_state is None:
+        if agent_state is None:
             return _no_turn_state(self.name)
         ...validate first...
-        loop_state.update(
+        agent_state.update(
             mode=AgentMode.EXECUTE,
             permission_mode=permission_mode,
         )
@@ -322,7 +333,7 @@ the seed, and `todos` is empty.
   `MODE_EXECUTE` / `MODE_PLAN`.
 - `available_modes: frozenset[AgentMode]`.
 - Document the `permission_mode` keyword contract on `execute` next to
-  `loop_state`: injected only for a tool that offers a
+  `agent_state`: injected only for a tool that offers a
   permission-changing row (`handles_permission_choice = True`).
 - Export `AgentMode` from `toddler/tools/__init__.py`.
 
@@ -356,7 +367,7 @@ the seed, and `todos` is empty.
   `self._permission_manager.decide(perm, scope, state.permission_mode)`.
 - `execute_gated` gains `permission_mode`; merge it into `extra_params`
   for a granted ASK alongside the ask-user payload.
-- `await self.execute(...)` still injects `loop_state=state` for every
+- `await self.execute(...)` still injects `agent_state=state` for every
   call.
 
 ## 5. `AgentLoop` — long-lived state and turn preparation
@@ -384,9 +395,10 @@ the seed, and `todos` is empty.
 
 ## 6. Tools — tool-applied internal state
 
-- `plan.py`: `EnterPlanModeTool` calls `loop_state.enter_plan()`;
-  `ProposePlanTool` gains `permission_mode`, validates first, then
-  `loop_state.update(mode=EXECUTE, permission_mode=permission_mode)`.
+- `plan.py`: `EnterPlanModeTool` calls `agent_state.enter_plan()` and
+  then increments `plan_entries`; `ProposePlanTool` gains
+  `permission_mode`, validates first, then
+  `agent_state.update(mode=EXECUTE, permission_mode=permission_mode)`.
   Mark `handles_permission_choice = True` and update the docstrings.
 - `todo.py`: `available_modes = frozenset({AgentMode.EXECUTE})`; the
   executor is unchanged.
@@ -399,16 +411,16 @@ the seed, and `todos` is empty.
 ## 7. `SessionManager` — manual interventions and delegation
 
 - Remove: `AgentLoopState`, `MODE_*`, `_perm_mgr`, `_todos_snapshot`,
-  `_loop_state`-era plan helpers (`_pin_manual_for_plan`,
-  `_enter_plan_mode`, `_arm_execution`, `_finish_proposal`,
-  `_leave_plan_mode`), the turn-state construction, the plan
-  `ToolCallEnd` handlers, the turn-end mode write-back, and the
-  `TodoUpdate` diff in `_run_phase`.
+  the old plan helpers (`_pin_manual_for_plan`, `_enter_plan_mode`,
+  `_arm_execution`, `_finish_proposal`, `_leave_plan_mode`), the
+  turn-state construction, the plan `ToolCallEnd` handlers, the turn-end
+  mode write-back, and the `TodoUpdate` diff in `_run_phase`.
 - Add: `_permission_seed`, the agent observer, `agent_mode`,
   `enter_plan`, `set_mode`, and delegated `todos` / `permission_mode`.
-- `process_turn`: `begin_turn()` lifecycle; `if force_plan:
-  self.enter_plan()`; run the phase; forward events; `mark_finished()`
-  in the finally. No state handling.
+- `process_turn`: `if force_plan: self.enter_plan()` *before*
+  `begin_turn()` — the first lifecycle broadcast then already reads
+  PLAN, with no flash of the old label — then run the phase, forward
+  events, and `mark_finished()` in the finally. No state handling.
 - `_run_phase`: no `state` parameter and no TodoUpdate block.
 - `set_permission_mode`: update the seed; if the agent exists, delegate
   (the state observer notifies), otherwise notify the state-machine
@@ -423,7 +435,7 @@ the seed, and `todos` is empty.
 
 - Remove `next_pending_mode` (property, setter, import).
 - `begin_turn()` takes no `force_plan`; the session calls
-  `agent.enter_plan()` before it.
+  `enter_plan()` before it when the turn is forced into PLAN.
 - The docstring drops the plan-intent language.
 
 ## 9. CLI and web
@@ -469,7 +481,7 @@ the seed, and `todos` is empty.
 - `tests/test_tools_propose_plan.py`: granted `permission_mode` updates
   mode and permission together; `None` leaves permission alone; a
   malformed plan changes neither.
-- `tests/test_registry.py`: keep the `loop_state` signature test; add a
+- `tests/test_registry.py`: keep the `agent_state` signature test; add a
   contract test that every tool offering `APPROVE_AUTO` declares
   `handles_permission_choice` and accepts `permission_mode`; keep the
   tools-do-not-import-agent subprocess test.
@@ -531,7 +543,7 @@ the seed, and `todos` is empty.
 - **Standalone loop**: a session-less caller gets a fresh state per
   `AgentLoop`; manual interventions are the `enter_plan` /
   `set_mode` / `set_permission_mode` methods.
-- **Direct tool calls**: control tools without `loop_state` still fail
+- **Direct tool calls**: control tools without `agent_state` still fail
   cleanly; the injected `permission_mode` is not in the schema or the
   stored call.
 - **Injection safety**: only a granted `APPROVE_AUTO` row produces a
@@ -572,7 +584,7 @@ gating mode.
 
 ## 14. Commit order
 
-1. `refactor(tools): replace mode strings with an agent mode enum` — add
+1. `refactor(tools): replace mode strings with an enum` — add
    `AgentMode`, update `available_modes`, availability, the state's
    `mode` type, and tests. No behavior change.
 2. `refactor(agent): make the agent own its runtime state` — the

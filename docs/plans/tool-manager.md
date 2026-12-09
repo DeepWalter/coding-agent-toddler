@@ -1,5 +1,15 @@
 # ToolManager
 
+> **Revision — agent-owned state.**  The manager now takes `AgentState`
+> (was `AgentLoopState`) and reads the live gating mode from it; the
+> permission policy is stateless (`decide(perm, scope, mode)`), so the
+> manager constructs it without a mode.  `execute_gated` gained
+> `permission_mode`: the loop resolves an `APPROVE_AUTO` row into the
+> gating mode and the manager injects it into the granted call, which
+> applies it inside `execute` — the loop no longer writes the mode after
+> the call.  Every call receives `agent_state=state` (renamed from
+> `loop_state`).  See `docs/plans/agent-state.md`.
+
 > **Revision — gated execution moved in.** The per-call outcome now
 > lives here too: `ToolManager.execute_gated(call, state=...,
 > decision=..., verdict=..., answers=..., questions=..., declined=...)`

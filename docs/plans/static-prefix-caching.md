@@ -1,5 +1,12 @@
 # Static Prefix, Tail Reminders, Static Tool Registry
 
+> **Revision — agent-owned state.**  The session no longer constructs a
+> per-turn state or keeps a todo display snapshot: `AgentLoop` owns a
+> long-lived `AgentState`, resets the turn-scoped values inside
+> `run()`, and emits `TodoUpdate` itself.  The registry, the static
+> system prompt, and the prefix-cache invariant this document
+> establishes are unchanged.  See `docs/plans/agent-state.md`.
+
 ## Context
 
 DeepSeek caches input prefixes from token 0 and serializes the `tools`
