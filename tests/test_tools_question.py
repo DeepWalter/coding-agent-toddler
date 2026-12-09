@@ -110,9 +110,9 @@ class TestInteractTier:
 
     @pytest.mark.parametrize("mode", [PermissionMode.MANUAL, PermissionMode.AUTO])
     def test_it_always_asks(self, mode):
-        manager = PermissionManager(mode)
+        manager = PermissionManager()
         assert manager.decide(
-            Permission.INTERACT, FileScope.WORKSPACE,
+            Permission.INTERACT, FileScope.WORKSPACE, mode,
         ) is Decision.ASK
 
     def test_it_is_not_mutating(self):

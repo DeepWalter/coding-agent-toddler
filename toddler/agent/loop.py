@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import aclosing
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
@@ -28,11 +28,12 @@ from toddler.agent.events import (
     AgentPaused,
     ConversationTitle,
     RecoverableAgentError,
+    TodoUpdate,
     ToolCallEnd,
     ToolCallStart,
 )
 from toddler.agent.handler import create_handler
-from toddler.agent.loop_state import AgentLoopState
+from toddler.agent.state import AgentState
 from toddler.agent.stop_conditions import StopConditionChecker
 from toddler.agent.tool_manager import CallEffect, ToolDecision, ToolManager
 from toddler.config.models import TurnConfig
@@ -49,6 +50,7 @@ from toddler.tools.prompts import (
     PromptChoices,
     Question,
 )
+from toddler.tools.todo import TodoItem
 
 if TYPE_CHECKING:
     from toddler.agent.handler import BaseHandler
@@ -200,6 +202,10 @@ class AgentLoop:
     context:
         :class:`ContextManager` that owns the message buffer, system prompt
         building, token tracking, compaction, and persistence coordination.
+    permission_mode:
+        The initial gating mode.  The state survives every turn, so this
+        is what a conversation starts with — a session switches it on
+        behalf of the user through :meth:`set_permission_mode`.
     """
 
     def __init__(
@@ -209,6 +215,7 @@ class AgentLoop:
         settings: Settings,
         *,
         context: ContextManager,
+        permission_mode: PermissionMode = PermissionMode.MANUAL,
     ) -> None:
         self._llm = llm_provider
         self._tools = tool_manager
@@ -217,6 +224,12 @@ class AgentLoop:
         # Single context object — handles prompt building, window tracking,
         # compaction, and persistence.
         self._ctx = context
+
+        # The agent's runtime state — one object for the conversation's
+        # lifetime.  Tools write it; the loop reads it for availability
+        # and the request reminder.  Mode and gating persist across runs;
+        # todos and the plan-entry count are reset by every run.
+        self._state = AgentState(permission_mode=permission_mode)
 
         # Confirmation/answer gate — the live pause, if any.  See
         # _execute_with_gating for the protocol.  One call at a time; the
@@ -227,6 +240,53 @@ class AgentLoop:
     # Public API
     # ==================================================================
 
+    @property
+    def state(self) -> AgentState:
+        """The live runtime state (mode, gating, todos, plan entries)."""
+        return self._state
+
+    @property
+    def mode(self) -> AgentMode:
+        """The mode tool calls currently run in."""
+        return self._state.mode
+
+    @property
+    def permission_mode(self) -> PermissionMode:
+        """The live permission gating mode."""
+        return self._state.permission_mode
+
+    @property
+    def todos(self) -> tuple[TodoItem, ...]:
+        """The live todo list."""
+        return self._state.todos.items
+
+    def add_observer(
+        self, observer: Callable[[AgentState], None],
+    ) -> None:
+        """Register *observer* to run after every state change."""
+        self._state.add_observer(observer)
+
+    def enter_plan(self) -> None:
+        """Enter PLAN, pinning gating to MANUAL in the same update."""
+        self._state.enter_plan()
+
+    def set_mode(
+        self,
+        mode: AgentMode,
+        *,
+        permission_mode: PermissionMode | None = None,
+    ) -> None:
+        """Apply a manual mode intervention.
+
+        *permission_mode* rides in the same update, so leaving an open
+        plan and flipping gating is one change and one notification.
+        """
+        self._state.update(mode=mode, permission_mode=permission_mode)
+
+    def set_permission_mode(self, mode: PermissionMode) -> None:
+        """Apply a manual gating intervention."""
+        self._state.permission_mode = mode
+
     async def run(  # noqa: C901
         self,
         user_input: str,
@@ -236,7 +296,6 @@ class AgentLoop:
         token_budget: int | None = None,
         stream: bool = False,
         request_title: bool = False,
-        state: AgentLoopState | None = None,
     ) -> AsyncIterator[AgentEvent]:
         """Run the agent loop for a single user request.
 
@@ -261,14 +320,21 @@ class AgentLoop:
             answer.  Kept on across this run's requests until one arrives:
             a tool-call round carries no title, so the answer round after
             it must ask again.  Once received, later requests omit it.
-        state:
-            The turn's live mode, todos, plan-entry count, and gating.
-            The session creates one per turn; the control tools write it
-            and the loop reads it — for availability (per call) and for
-            the request reminder (per request).  A direct caller without
-            a session gets a fresh EXECUTE state.
+
+        The run reads and writes the loop's own long-lived
+        :class:`AgentState`.  Only the turn-scoped values are reset here:
+        the todo list (one empty update when the previous turn left one)
+        and the plan-entry counter.  Mode and gating persist — an
+        unapproved plan stays open — and a run that starts in PLAN pins
+        gating to MANUAL.
         """
-        state = state or AgentLoopState(mode=AgentMode.EXECUTE)
+        # --- reset the turn-scoped state ---
+        if self._state.todos.items:
+            self._state.todos.reset()
+            yield TodoUpdate(items=())
+        self._state.plan_entries = 1 if self._state.is_plan else 0
+        if self._state.is_plan:
+            self._state.update(permission_mode=PermissionMode.MANUAL)
 
         # --- build/append to the message list via the context ---
         # The system prompt is static; the live mode and todo state reach
@@ -311,7 +377,7 @@ class AgentLoop:
             # then appends the live mode/todo reminder to a copy of the
             # last message.  The buffer itself never holds a reminder.
             request_messages = await self._ctx.request_messages(
-                state.request_reminder(),
+                self._state.request_reminder(),
             )
             logger.debug(
                 f"Iteration {stop_checker.iteration} — "
@@ -398,7 +464,7 @@ class AgentLoop:
                 # async-generator finalizer gets around to it.
                 try:
                     async with aclosing(self._execute_tool_calls(
-                        tool_calls, tool_result_blocks, batch, state,
+                        tool_calls, tool_result_blocks, batch,
                     )) as executions:
                         async for event in executions:
                             yield event
@@ -425,10 +491,16 @@ class AgentLoop:
 
                 # Every call in the message was denied: the user refused
                 # the whole line of action, so the turn ends with the
-                # denial results waiting for the next user input.
+                # denial results waiting for the next user input.  In a
+                # plan turn that denial *is* the plan decision, so the
+                # finish says so.
                 if batch.all_denied:
                     yield AgentFinished(
-                        reason="All tool calls were denied by the user.",
+                        reason=(
+                            "Plan rejected by user."
+                            if self._state.is_plan
+                            else "All tool calls were denied by the user."
+                        ),
                         usage=usage,
                         stopped=True,
                     )
@@ -544,24 +616,24 @@ class AgentLoop:
         self, tool_calls: list[ToolCall],
         tool_result_blocks: list[MessageBlock],
         batch: _BatchOutcome,
-        state: AgentLoopState,
     ) -> AsyncIterator[AgentEvent]:
         """Execute *tool_calls* with permission gating, yielding events.
 
         Yields :class:`ToolCallStart` (input already complete — the call
         left the provider phase whole), :class:`AgentPaused` (an
-        approve/deny card or an ask-user prompt), and :class:`ToolCallEnd`
-        for each call.  A call the availability policy refuses in *state*
-        is answered with a failed result before the permission gate, so
-        it never pauses.  Appends a :class:`MessageBlock` to
-        *tool_result_blocks* for each completed call — the caller then
-        feeds them back to the LLM — and records each call's effect on
-        *batch* for the caller's stop decision.
+        approve/deny card or an ask-user prompt), :class:`ToolCallEnd`
+        for each call, and a :class:`TodoUpdate` after any call whose
+        execution changed the live todo list.  A call the availability
+        policy refuses is answered with a failed result before the
+        permission gate, so it never pauses.  Appends a
+        :class:`MessageBlock` to *tool_result_blocks* for each completed
+        call — the caller then feeds them back to the LLM — and records
+        each call's effect on *batch* for the caller's stop decision.
 
-        Availability is evaluated per call against the live *state*: an
-        ``enter_plan_mode`` that succeeded earlier in this batch has
-        already flipped the mode by the time the calls behind it are
-        checked.
+        Availability is evaluated per call against the loop's live
+        state: an ``enter_plan_mode`` that succeeded earlier in this
+        batch has already flipped the mode by the time the calls behind
+        it are checked.
 
         A cancelled pause ends the run of calls: the remaining calls are
         not asked about or executed, but each still gets a
@@ -585,7 +657,7 @@ class AgentLoop:
             # user would be asked to decide.  The refusal is an ordinary
             # failed result — the model reads it and changes course.
             reason = self._tools.unavailable_reason(
-                call.tool_name, state,
+                call.tool_name, self._state,
             )
             result: ToolResult
             effect: CallEffect
@@ -605,7 +677,7 @@ class AgentLoop:
                 # disagree about what was asked — and the tier rides with
                 # it, so the executor never classifies the call a second
                 # time.
-                decision = self._tools.decision_for(call, state)
+                decision = self._tools.decision_for(call, self._state)
 
                 # --- pause / execute ---
                 # Every call reaches the same gate.  A normal ASK yields
@@ -647,7 +719,7 @@ class AgentLoop:
                                 tool_id=call.tool_id,
                             )
                             result, effect = await self._execute_with_gating(
-                                call, decision, state,
+                                call, decision,
                             )
                         finally:
                             # A generator closed at the yield never reaches
@@ -657,7 +729,7 @@ class AgentLoop:
                                 self._pending = None
                 else:
                     result, effect = await self._execute_with_gating(
-                        call, decision, state,
+                        call, decision,
                     )
 
             yield ToolCallEnd(
@@ -666,6 +738,14 @@ class AgentLoop:
                 input=call.parameters,
                 result=result,
             )
+
+            # The todo list reaches the front-end as its own frame: the
+            # tool changed the live state, and this is the one place the
+            # loop knows the call is done.  ``take_update`` answers only
+            # when the content changed, so no duplicate frames.
+            todo_update = self._state.todos.take_update()
+            if todo_update is not None:
+                yield TodoUpdate(items=todo_update)
 
             # Build tool_result block for the LLM — errors are marked with
             # ``is_error=True`` so the model knows to adapt rather than
@@ -729,7 +809,6 @@ class AgentLoop:
         self,
         call: ToolCall,
         decision: ToolDecision,
-        state: AgentLoopState,
     ) -> tuple[ToolResult, CallEffect]:
         """Wait for the pause (if any), then let the manager answer.
 
@@ -750,7 +829,7 @@ class AgentLoop:
         """
         if decision.decision is not Decision.ASK:
             return await self._tools.execute_gated(
-                call, state=state, decision=decision,
+                call, state=self._state, decision=decision,
             )
 
         # The channel the pause opened.  It stays on the loop until the
@@ -784,7 +863,7 @@ class AgentLoop:
 
         result, effect = await self._tools.execute_gated(
             call,
-            state=state,
+            state=self._state,
             decision=decision,
             verdict=pending.meaning,
             answers=pending.answers,
@@ -797,5 +876,5 @@ class AgentLoop:
             and chosen is not None
             and chosen.level is ChoiceLevel.APPROVE_AUTO
         ):
-            state.permission_mode = PermissionMode.AUTO
+            self._state.permission_mode = PermissionMode.AUTO
         return result, effect

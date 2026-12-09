@@ -25,7 +25,7 @@ from toddler.tools.prompts import (
 from toddler.tools.registry import TOOL_CATALOG
 
 if TYPE_CHECKING:
-    from toddler.agent.loop_state import AgentLoopState
+    from toddler.agent.state import AgentState
 
 __all__ = [
     "ASK_USER_USAGE",
@@ -331,7 +331,7 @@ class QuestionTool(BaseTool):
         questions: object,
         answers: list[PromptAnswer],
         parsed_questions: tuple[Question, ...] | None = None,
-        *, loop_state: AgentLoopState | None = None,
+        *, agent_state: AgentState | None = None,
     ) -> ToolResult:
         """Return the user's answers as this call's tool result.
 

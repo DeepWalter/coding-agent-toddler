@@ -82,14 +82,13 @@ def session_payload(
     distinguishes.
     """
     session = mgr.session
-    sm = mgr.state_machine
     return {
         "id": session.id if session else None,
         "title": session.title if session else None,
         "mode_label": mgr.mode_label,
         "permission_mode": mgr.permission_mode.value,
         "gating_editable": not (
-            sm.next_pending_mode == AgentMode.PLAN and busy
+            mgr.agent_mode is AgentMode.PLAN and busy
         ),
         "context_usage_pct": mgr.context_usage_pct,
         "model": mgr.model,
@@ -380,10 +379,7 @@ class TurnRunner:
             # was sent while the turn was still running (gating frozen).
             # Refresh it now that the lock is free so the pill is
             # editable again — picking manual/auto is the way out.
-            if (
-                self._session_mgr.state_machine.next_pending_mode
-                == AgentMode.PLAN
-            ):
+            if self._session_mgr.agent_mode is AgentMode.PLAN:
                 self.broadcast(session_info_frame(
                     self._session_mgr, self._cwd,
                 ))

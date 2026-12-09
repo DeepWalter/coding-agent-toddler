@@ -261,15 +261,15 @@ class TestDefaultRegistry:
 # ---------------------------------------------------------------------------
 
 
-def test_every_catalog_tool_accepts_the_loop_state_keyword():
+def test_every_catalog_tool_accepts_the_agent_state_keyword():
     """A tool that acts on the turn receives the turn state uniformly;
     the signature keeps a future tool from forgetting the contract."""
     for tool in TOOL_CATALOG.list_all():
         parameters = inspect.signature(tool.execute).parameters
-        assert "loop_state" in parameters, tool.name
-        loop_state = parameters["loop_state"]
-        assert loop_state.kind is inspect.Parameter.KEYWORD_ONLY, tool.name
-        assert loop_state.default is None, tool.name
+        assert "agent_state" in parameters, tool.name
+        agent_state = parameters["agent_state"]
+        assert agent_state.kind is inspect.Parameter.KEYWORD_ONLY, tool.name
+        assert agent_state.default is None, tool.name
 
 
 def test_importing_the_tools_does_not_import_the_agent_package():

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from toddler.agent.loop_state import AgentLoopState
+from toddler.agent.state import AgentState
 from toddler.agent.tool_manager import (
     CallEffect,
     ToolDecision,
@@ -22,7 +22,6 @@ from toddler.tools.policy import (
     Decision,
     FileScope,
     Permission,
-    PermissionManager,
     PermissionMode,
 )
 from toddler.tools.prompts import (
@@ -89,8 +88,8 @@ class _PlanOnlyTool(_EchoTool):
     available_modes = frozenset({AgentMode.PLAN})
 
 
-def _state(*, mode: str = AgentMode.EXECUTE) -> AgentLoopState:
-    return AgentLoopState(mode=mode)
+def _state(*, mode: AgentMode = AgentMode.EXECUTE) -> AgentState:
+    return AgentState(mode=mode)
 
 
 def _call(name: str, tool_id: str = "c1") -> ToolCall:
@@ -190,9 +189,9 @@ def test_a_write_asks_under_manual_gating():
 
 
 def test_a_write_is_allowed_under_auto_gating():
-    state = AgentLoopState(
+    state = AgentState(
         mode=AgentMode.EXECUTE,
-        permission_manager=PermissionManager(PermissionMode.AUTO),
+        permission_mode=PermissionMode.AUTO,
     )
     decision = ToolManager(_registry(_WriteTool())).decision_for(
         _call("write_stuff"), state,
@@ -216,7 +215,7 @@ def test_a_classification_failure_asks_and_counts_as_mutating():
     assert decision.mutating is True
 
 
-def test_the_mode_comes_from_the_states_shared_manager():
+def test_the_mode_comes_from_the_states_permission_mode():
     manager = ToolManager(_registry(_WriteTool()))
     state = _state()
     assert manager.decision_for(
@@ -310,7 +309,7 @@ async def test_every_call_receives_the_live_turn_state():
         decision=ToolDecision(Permission.READ, Decision.ALLOW),
     )
 
-    assert tool.seen["loop_state"] is state
+    assert tool.seen["agent_state"] is state
 
 
 @pytest.mark.asyncio

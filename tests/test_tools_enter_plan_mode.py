@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from toddler.agent.loop_state import AgentLoopState
+from toddler.agent.state import AgentState
 from toddler.tools import HIDDEN_TOOL_NAMES
 from toddler.tools.base import (
     CALL_DESCRIPTION_PARAM,
@@ -54,9 +54,9 @@ def test_the_tool_is_read_only_and_drawn():
 
 @pytest.mark.asyncio
 async def test_execute_switches_the_turn_into_plan():
-    state = AgentLoopState(mode=AgentMode.EXECUTE)
+    state = AgentState(mode=AgentMode.EXECUTE)
 
-    result = await _tool().execute(loop_state=state)
+    result = await _tool().execute(agent_state=state)
 
     assert result.success
     assert result.tool_name == ENTER_PLAN_MODE_NAME

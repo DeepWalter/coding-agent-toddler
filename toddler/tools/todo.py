@@ -2,7 +2,7 @@
 
 The list is the agent's live progress record for any execution turn,
 whether or not an approved plan is running.  The model sends the whole
-list on every call; the session emits a
+list on every call; the agent loop emits a
 :class:`~toddler.agent.events.TodoUpdate` whenever it changes, so the
 frontends render a checklist without a per-item protocol.
 """
@@ -25,7 +25,7 @@ from toddler.tools.policy import Permission
 from toddler.tools.registry import TOOL_CATALOG
 
 if TYPE_CHECKING:
-    from toddler.agent.loop_state import AgentLoopState
+    from toddler.agent.state import AgentState
 
 __all__ = [
     "MAX_TODOS",
@@ -223,8 +223,8 @@ class TodoWriteTool(BaseTool):
 
     Bookkeeping only — ``READ`` tier, so it never pauses.  The tool is
     registered in every mode (the registry never changes) but available
-    in EXECUTE only: a research turn has no progress to track.  The
-    session emits a ``TodoUpdate`` whenever the list changes.
+    in EXECUTE only: a research turn has no progress to track.  The loop
+    emits a ``TodoUpdate`` whenever the list changes.
     """
 
     name = TODO_TOOL_NAME
@@ -278,10 +278,10 @@ class TodoWriteTool(BaseTool):
 
     async def execute(
         self, todos: object, *,
-        loop_state: AgentLoopState | None = None,
+        agent_state: AgentState | None = None,
     ) -> ToolResult:
         """Validate and store the complete list, returning a short ack."""
-        if loop_state is None:
+        if agent_state is None:
             return _no_turn_state(self.name)
         try:
             items = parse_todos(todos)
@@ -295,7 +295,7 @@ class TodoWriteTool(BaseTool):
                     "Send the complete corrected list."
                 ),
             )
-        loop_state.todos.replace(items)
+        agent_state.todos.replace(items)
         output = (
             "Todo list cleared."
             if not items

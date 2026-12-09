@@ -27,7 +27,6 @@ from toddler.agent.events import (
 )
 from toddler.agent.handler import NonStreamHandler, StreamHandler
 from toddler.agent.loop import AgentLoop
-from toddler.agent.loop_state import AgentLoopState
 from toddler.agent.tool_manager import (
     CallEffect,
     ToolDecision,
@@ -54,7 +53,6 @@ from toddler.tools.policy import (
     Decision,
     FileScopePolicy,
     Permission,
-    PermissionManager,
     PermissionMode,
 )
 from toddler.tools.prompts import (
@@ -66,7 +64,7 @@ from toddler.tools.prompts import (
 )
 from toddler.tools.question import QuestionTool
 from toddler.tools.registry import ToolRegistry
-from toddler.tools.todo import TodoItem, TodoState, TodoStatus
+from toddler.tools.todo import TodoWriteTool
 
 # ============================================================================
 # Mock LLM Provider
@@ -696,17 +694,12 @@ class TestPermissionGating:
 
 
 class TestPermissionMode:
-    """AgentLoop respects the PermissionMode configured on the shared manager."""
-
-    @pytest.fixture
-    def perm_mgr(self) -> PermissionManager:
-        return PermissionManager()
+    """AgentLoop respects the PermissionMode on its own state."""
 
     async def test_write_tool_auto_approves_in_auto_mode(
-        self, registry, manager, settings, conv_ctx, perm_mgr,
+        self, registry, manager, settings, conv_ctx,
     ):
         """In AUTO mode, WRITE tools should NOT pause for confirmation."""
-        perm_mgr.set_mode(PermissionMode.AUTO)
         llm = MockLLMProvider(
             responses=[
                 _make_llm_response(
@@ -723,12 +716,10 @@ class TestPermissionMode:
         loop = AgentLoop(
             llm, manager, settings,
             context=conv_ctx,
+            permission_mode=PermissionMode.AUTO,
         )
 
-        state = AgentLoopState(
-            mode=AgentMode.EXECUTE, permission_manager=perm_mgr,
-        )
-        gen = loop.run("Write this", config=TEST_TURN_CONFIG, state=state)
+        gen = loop.run("Write this", config=TEST_TURN_CONFIG)
         events = []
         async for event in gen:
             events.append(event)
@@ -745,10 +736,9 @@ class TestPermissionMode:
         assert ends[0].result.success
 
     async def test_dangerous_tool_still_pauses_in_auto_mode(
-        self, registry, manager, settings, conv_ctx, perm_mgr,
+        self, registry, manager, settings, conv_ctx,
     ):
         """In AUTO mode, SHELL_DANGEROUS tools still pause."""
-        perm_mgr.set_mode(PermissionMode.AUTO)
         llm = MockLLMProvider(
             responses=[
                 _make_llm_response(
@@ -765,13 +755,11 @@ class TestPermissionMode:
         loop = AgentLoop(
             llm, manager, settings,
             context=conv_ctx,
+            permission_mode=PermissionMode.AUTO,
         )
 
-        state = AgentLoopState(
-            mode=AgentMode.EXECUTE, permission_manager=perm_mgr,
-        )
         gen = loop.run(
-            "Delete everything", config=TEST_TURN_CONFIG, state=state,
+            "Delete everything", config=TEST_TURN_CONFIG,
         )
         events = []
         async for event in gen:
@@ -786,10 +774,9 @@ class TestPermissionMode:
         assert "dangerous_cmd" in paused[0].prompt.description
 
     async def test_write_tool_pauses_in_manual_mode(
-        self, registry, manager, settings, conv_ctx, perm_mgr,
+        self, registry, manager, settings, conv_ctx,
     ):
         """In MANUAL mode, WRITE tools should pause (current behavior)."""
-        perm_mgr.set_mode(PermissionMode.MANUAL)
         llm = MockLLMProvider(
             responses=[
                 _make_llm_response(
@@ -808,10 +795,7 @@ class TestPermissionMode:
             context=conv_ctx,
         )
 
-        state = AgentLoopState(
-            mode=AgentMode.EXECUTE, permission_manager=perm_mgr,
-        )
-        gen = loop.run("Write this", config=TEST_TURN_CONFIG, state=state)
+        gen = loop.run("Write this", config=TEST_TURN_CONFIG)
         events = []
         async for event in gen:
             events.append(event)
@@ -827,8 +811,6 @@ class TestPermissionMode:
         self, registry, manager, settings, conv_ctx,
     ):
         """When MANUAL mode is explicitly set, WRITE tools pause."""
-        perm_mgr = PermissionManager()
-        perm_mgr.set_mode(PermissionMode.MANUAL)
         llm = MockLLMProvider(
             responses=[
                 _make_llm_response(
@@ -845,11 +827,9 @@ class TestPermissionMode:
         loop = AgentLoop(
             llm, manager, settings, context=conv_ctx,
         )
+        loop.set_permission_mode(PermissionMode.MANUAL)
 
-        state = AgentLoopState(
-            mode=AgentMode.EXECUTE, permission_manager=perm_mgr,
-        )
-        gen = loop.run("Write this", config=TEST_TURN_CONFIG, state=state)
+        gen = loop.run("Write this", config=TEST_TURN_CONFIG)
         events = []
         async for event in gen:
             events.append(event)
@@ -919,11 +899,9 @@ class TestApproveAndRunAutomatic:
         ]
 
     @staticmethod
-    async def _run(loop, state) -> list:
+    async def _run(loop) -> list:
         events = []
-        async for event in loop.run(
-            "Write", config=TEST_TURN_CONFIG, state=state,
-        ):
+        async for event in loop.run("Write", config=TEST_TURN_CONFIG):
             events.append(event)
             if isinstance(event, AgentPaused):
                 assert loop.answer_tool_call(
@@ -936,11 +914,10 @@ class TestApproveAndRunAutomatic:
     ):
         tool = AutoApproveGateTool()
         loop = self._loop(tool, self._responses(), settings, conv_ctx)
-        state = AgentLoopState(mode=AgentMode.EXECUTE)
 
-        events = await self._run(loop, state)
+        events = await self._run(loop)
 
-        assert state.permission_mode is PermissionMode.AUTO
+        assert loop.permission_mode is PermissionMode.AUTO
         ends = [e for e in events if isinstance(e, ToolCallEnd)]
         assert len(ends) == 1
         assert ends[0].result.success
@@ -951,11 +928,10 @@ class TestApproveAndRunAutomatic:
         tool = AutoApproveGateTool()
         tool.should_fail = True
         loop = self._loop(tool, self._responses(), settings, conv_ctx)
-        state = AgentLoopState(mode=AgentMode.EXECUTE)
 
-        events = await self._run(loop, state)
+        events = await self._run(loop)
 
-        assert state.permission_mode is PermissionMode.MANUAL
+        assert loop.permission_mode is PermissionMode.MANUAL
         ends = [e for e in events if isinstance(e, ToolCallEnd)]
         assert len(ends) == 1
         assert not ends[0].result.success
@@ -1010,16 +986,13 @@ class TestFileScopeGating:
             policy = FileScopePolicy(workspace, (".env",))
             registry = ToolRegistry()
             registry.register(PathTool(scope_policy=policy))
-            state = AgentLoopState(
-                mode=AgentMode.EXECUTE,
-                permission_manager=PermissionManager(mode),
-            )
             return AgentLoop(
                 MockLLMProvider(responses=responses),
                 ToolManager(registry),
                 settings,
                 context=conv_ctx,
-            ), state
+                permission_mode=mode,
+            )
 
         return build
 
@@ -1042,11 +1015,11 @@ class TestFileScopeGating:
         """No pause: there is nothing to ask.  A restricted path is
         refused whatever the mode, so approving is not an option the user
         is offered."""
-        loop, state = make_loop(
+        loop = make_loop(
             workspace, self._responses(str(workspace / ".env")), mode,
         )
         events = await _collect_events(
-            loop.run("Read .env", config=TEST_TURN_CONFIG, state=state),
+            loop.run("Read .env", config=TEST_TURN_CONFIG),
         )
 
         assert not [e for e in events if isinstance(e, AgentPaused)]
@@ -1061,12 +1034,12 @@ class TestFileScopeGating:
     async def test_an_external_file_pauses(self, make_loop, workspace, mode):
         """Outside the workspace is the user's call — in AUTO too, where
         the agent is otherwise trusted to run on its own."""
-        loop, state = make_loop(
+        loop = make_loop(
             workspace, self._responses("/etc/hosts"), mode,
         )
 
         gen = loop.run(
-            "Read /etc/hosts", config=TEST_TURN_CONFIG, state=state,
+            "Read /etc/hosts", config=TEST_TURN_CONFIG,
         )
         events = []
         async for event in gen:
@@ -1087,11 +1060,11 @@ class TestFileScopeGating:
 
     async def test_a_workspace_file_runs_unasked(self, make_loop, workspace):
         """The fast path: nothing changed for a call inside the workspace."""
-        loop, state = make_loop(
+        loop = make_loop(
             workspace, self._responses(str(workspace / "notes.txt")),
         )
         events = await _collect_events(
-            loop.run("Read notes", config=TEST_TURN_CONFIG, state=state),
+            loop.run("Read notes", config=TEST_TURN_CONFIG),
         )
 
         assert not [e for e in events if isinstance(e, AgentPaused)]
@@ -1359,7 +1332,6 @@ class TestApprovalChannel:
                 parameters={"content": "unapproved"},
             ),
             ToolDecision(Permission.WRITE, Decision.ASK),
-            AgentLoopState(mode=AgentMode.EXECUTE),
         )
 
         assert not result.success
@@ -1979,16 +1951,13 @@ class TestUserQuestions:
         loop = AgentLoop(
             llm, question_manager, settings,
             context=conv_ctx,
+            permission_mode=PermissionMode.AUTO,
         )
 
         pauses = []
         ends = []
-        state = AgentLoopState(
-            mode=AgentMode.EXECUTE,
-            permission_manager=PermissionManager(PermissionMode.AUTO),
-        )
         async for event in loop.run(
-            "Ask", config=TEST_TURN_CONFIG, state=state,
+            "Ask", config=TEST_TURN_CONFIG,
         ):
             if (
                 isinstance(event, AgentPaused)
@@ -2528,7 +2497,6 @@ class TestTurnStopping:
                 parameters={"content": "x"},
             ),
             ToolDecision(Permission.WRITE, Decision.DENY),
-            AgentLoopState(mode=AgentMode.EXECUTE),
         )
         assert not result.success
         assert effect is CallEffect.CONTINUE
@@ -2595,33 +2563,59 @@ class TestDynamicToolSchemas:
 class TestRequestReminder:
     """The loop asks the context for a decorated request copy.
 
-    The reminder text comes from the live ``AgentLoopState``; the unit
+    The reminder text comes from the live ``AgentState``; the unit
     tests for appending live with the context manager
     (``tests/test_context_request.py``).
     """
 
     async def test_the_loop_sends_the_reminder_but_stores_none(
-        self, registry, manager, settings, conv_ctx,
+        self, registry, settings, conv_ctx,
     ):
-        todos = TodoState()
-        todos.replace((TodoItem("Do the thing", TodoStatus.PENDING),))
-        state = AgentLoopState(mode=AgentMode.EXECUTE, todos=todos)
-        llm = MockLLMProvider()
+        registry.register(TodoWriteTool())
+        manager = ToolManager(registry)
+        llm = MockLLMProvider(responses=[
+            _make_llm_response(
+                tool_blocks=[
+                    _make_tool_use_block(
+                        "t1", "todo_write",
+                        {
+                            "todos": [
+                                {
+                                    "content": "Do the thing",
+                                    "status": "pending",
+                                },
+                            ],
+                        },
+                    ),
+                ],
+                stop_reason="tool_use",
+            ),
+            _make_llm_response(text="Done."),
+        ])
         loop = AgentLoop(
             llm, manager, settings,
             context=conv_ctx,
         )
         await _collect_events(loop.run(
-            "hello", config=TEST_TURN_CONFIG, state=state,
+            "hello", config=TEST_TURN_CONFIG,
         ))
 
-        sent = llm.messages_history[0][-1]
-        assert "Current mode: EXECUTE. Todo list:" in sent.content
-        assert "- [ ] Do the thing" in sent.content
+        # The request after the todo_write carries the reminder; the
+        # buffer itself never holds one.
+        sent = llm.messages_history[1][-1]
+        reminder = sent.content + "".join(
+            block.tool_result_content or ""
+            for block in sent.blocks
+            if block.type == "tool_result"
+        )
+        assert "Current mode: EXECUTE. Todo list:" in reminder
+        assert "- [ ] Do the thing" in reminder
         for message in conv_ctx.messages:
-            assert "Current mode: EXECUTE. Todo list:" not in message.content
+            assert (
+                "Current mode: EXECUTE. Todo list:" not in message.content
+            )
 
-    async def test_a_run_without_a_state_uses_execute(
+    async def test_a_fresh_loop_uses_execute(
         self, registry, manager, settings, conv_ctx,
     ):
         llm = MockLLMProvider()
@@ -2729,10 +2723,8 @@ class TestAvailabilityPreGate:
             context=conv_ctx,
         )
 
-        gen = loop.run(
-            "do it", config=TEST_TURN_CONFIG,
-            state=AgentLoopState(mode=AgentMode.PLAN),
-        )
+        loop.enter_plan()
+        gen = loop.run("do it", config=TEST_TURN_CONFIG)
         paused = None
         async for event in gen:
             if isinstance(event, AgentPaused):

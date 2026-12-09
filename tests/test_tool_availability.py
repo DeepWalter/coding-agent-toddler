@@ -12,7 +12,7 @@ import pytest
 
 from tests.mocks import text_response, tool_use_response
 from toddler.agent.events import AgentPaused
-from toddler.agent.loop_state import AgentLoopState
+from toddler.agent.state import AgentState
 from toddler.agent.tool_availability import (
     MAX_PLAN_ENTRIES_PER_TURN,
     ToolAvailabilityPolicy,
@@ -35,12 +35,7 @@ from toddler.tools.base import (
 from toddler.tools.plan import ENTER_PLAN_MODE_NAME, PROPOSE_PLAN_NAME
 from toddler.tools.policy import Decision, Permission
 from toddler.tools.prompts import PromptAnswer
-from toddler.tools.todo import (
-    TODO_TOOL_NAME,
-    TodoItem,
-    TodoState,
-    TodoStatus,
-)
+from toddler.tools.todo import TODO_TOOL_NAME, TodoItem, TodoStatus
 
 
 def _registry():
@@ -48,13 +43,14 @@ def _registry():
 
 
 def _state(
-    *, mode: str = AgentMode.EXECUTE,
+    *, mode: AgentMode = AgentMode.EXECUTE,
     open_todos: bool = False, entries: int = 0,
-) -> AgentLoopState:
-    todos = TodoState()
+) -> AgentState:
+    state = AgentState(mode=mode)
     if open_todos:
-        todos.replace((TodoItem("open", TodoStatus.PENDING),))
-    return AgentLoopState(mode=mode, todos=todos, plan_entries=entries)
+        state.todos.replace((TodoItem("open", TodoStatus.PENDING),))
+    state.plan_entries = entries
+    return state
 
 
 def _policy(registry) -> ToolAvailabilityPolicy:

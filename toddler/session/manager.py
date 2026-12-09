@@ -17,11 +17,10 @@ from toddler.agent.events import (
     AgentEvent,
     AgentFinished,
     ConversationTitle,
-    TodoUpdate,
     ToolCallEnd,
 )
 from toddler.agent.loop import AgentLoop
-from toddler.agent.loop_state import AgentLoopState
+from toddler.agent.state import AgentState
 from toddler.agent.tool_manager import ToolManager
 from toddler.checkpoint import create_checkpoint_callback
 from toddler.checkpoint.manager import CheckpointManager
@@ -44,12 +43,7 @@ from toddler.session.state_machine import SessionStateMachine
 from toddler.session.storage import StorageManager
 from toddler.tools import create_default_registry
 from toddler.tools.base import AgentMode, ToolResult
-from toddler.tools.plan import ENTER_PLAN_MODE_NAME, PROPOSE_PLAN_NAME
-from toddler.tools.policy import (
-    FileScopePolicy,
-    PermissionManager,
-    PermissionMode,
-)
+from toddler.tools.policy import FileScopePolicy, PermissionMode
 from toddler.tools.todo import TodoItem, has_unfinished_todos
 
 logger = logging.getLogger(__name__)
@@ -106,20 +100,14 @@ class SessionManager:
             repo_root=self._repo_root,
         )
 
-        # Session lifecycle — IDLE / RUNNING / FINISHED, plus the
-        # plan/execute mode the next turn starts in.
+        # Session lifecycle — IDLE / RUNNING / FINISHED.  The agent owns
+        # the plan/execute mode, gating, and todos.
         self._sm = SessionStateMachine()
 
-        # Shared permission manager — the loop's gate reads this live
-        # reference, so mode changes (via /mode or plan approval) take
-        # effect immediately without rebuilding.
-        self._perm_mgr = PermissionManager()
-
-        # The display snapshot of the last turn's todo list.  The live
-        # list belongs to the turn (``turn_state.todos``); this copy is
-        # what ``hello.todos``, the reset warning, and the turn-start
-        # empty frame read between turns.
-        self._todos_snapshot: tuple[TodoItem, ...] = ()
+        # The gating mode a freshly built agent starts with.  The agent
+        # owns the live value; this seed survives conversation switches,
+        # which drop the agent but must not silently reset gating.
+        self._permission_seed = PermissionMode.MANUAL
 
         # Where the tools' files live — the working directory the registry
         # hands to every tool, so a tool can place the paths a call names
@@ -288,8 +276,17 @@ class SessionManager:
 
     @property
     def permission_mode(self) -> PermissionMode:
-        """The current permission gating mode (from the shared manager)."""
-        return self._perm_mgr.mode
+        """The live gating mode (the agent's, or the seed before it exists)."""
+        if self._agent_impl is not None:
+            return self._agent_impl.permission_mode
+        return self._permission_seed
+
+    @property
+    def agent_mode(self) -> AgentMode:
+        """The agent's live mode; EXECUTE before the agent exists."""
+        if self._agent_impl is not None:
+            return self._agent_impl.mode
+        return AgentMode.EXECUTE
 
     @property
     def scope_policy(self) -> FileScopePolicy:
@@ -298,18 +295,20 @@ class SessionManager:
 
     @property
     def todos(self) -> tuple[TodoItem, ...]:
-        """The last turn's todo list, for display only."""
-        return self._todos_snapshot
+        """The live todo list (empty before the agent exists)."""
+        if self._agent_impl is not None:
+            return self._agent_impl.todos
+        return ()
 
     @property
     def mode_label(self) -> str:
         """User-facing mode label for the REPL header.
 
-        Returns ``"PLAN"`` while the next (or running) turn is a plan
-        turn.  Otherwise returns the permission gating label —
-        ``"MANUAL"`` or ``"AUTO"``.
+        Returns ``"PLAN"`` while the agent is in plan mode.  Otherwise
+        returns the permission gating label — ``"MANUAL"`` or
+        ``"AUTO"``.
         """
-        if self._sm.next_pending_mode == AgentMode.PLAN:
+        if self.agent_mode is AgentMode.PLAN:
             return "PLAN"
         return self.permission_mode.value.upper()
 
@@ -456,18 +455,12 @@ class SessionManager:
     ) -> AsyncIterator[AgentEvent]:
         """Run one complete agent turn — user input through to finish.
 
-        Mode selection happens here so the full turn lifecycle is visible
-        in one place.  A turn runs the plan loop inside the same agent run
-        when the user asked for it (``--plan`` / ``/plan``) or the model
-        enters plan mode: explore, call ``propose_plan``, wait for the
-        user's decision, then execute.  Other turns go straight to
-        execution.
-
-        Plan mode survives a turn that ends without an approval (a
-        rejected proposal, a cancelled pause, or a plain end of turn): the
-        finished turn's mode becomes the next turn's intent, so the next
-        message keeps planning.  The session lifecycle settles in FINISHED
-        whichever way the turn ends.
+        The turn runs against the agent's long-lived state.  ``--plan``
+        flags the turn for plan mode; otherwise the agent resumes in the
+        mode it holds — an unapproved plan survives the turn, so the next
+        message keeps planning.  The loop itself resets only the
+        turn-scoped values (the todo list and the plan-entry count) at
+        the start of each run.
 
         Yields :class:`AgentEvent` objects for the CLI to render.  The loop
         always ends with a terminal event (:class:`AgentFinished`,
@@ -497,46 +490,24 @@ class SessionManager:
             title_baseline = self._conv.title
             request_title = True
 
-        # --- Choose the turn's starting mode ---
-        # The cross-turn intent is the plan/execute mode: an open plan
-        # resumes, ``--plan`` forces one, and an ordinary session starts
-        # in EXECUTE.  begin_turn normalizes any leftover lifecycle state.
-        self._sm.begin_turn(force_plan=force_plan)
-
-        # Todos belong to one turn.  Clear the previous turn's display
-        # snapshot (if any) and tell the front-ends: the list a finished,
-        # cancelled, or failed turn left behind is display-only, and the
-        # next turn regenerates what it needs from the transcript.  The
-        # explicit empty update is what removes the panel.
-        had_todos = bool(self._todos_snapshot)
-        self._todos_snapshot = ()
-        if had_todos:
-            yield TodoUpdate(items=())
-
-        # The live state this turn runs against.  A turn that starts in
-        # PLAN has already spent its plan cycle, so enter_plan_mode is
-        # refused from its first request.  ``todos`` defaults to a fresh
-        # list for this turn.
-        turn_state = AgentLoopState(
-            mode=self._sm.next_pending_mode,
-            plan_entries=int(self._sm.next_pending_mode == AgentMode.PLAN),
-            permission_manager=self._perm_mgr,
-        )
+        # --- Begin the turn's lifecycle ---
+        # ``--plan`` flags the turn for plan mode *before* the lifecycle
+        # transition, so the first state broadcast already reads PLAN —
+        # no flash of the old label.  Otherwise the agent's own mode
+        # resumes: an open plan stays open.
+        if force_plan:
+            self.enter_plan()
+        self._sm.begin_turn()
 
         # --- Collect prior conversation summaries ---
         prior_titles = self._get_prior_titles()
         if self._ctx is not None:
             self._ctx.set_cross_conversation_context(prior_titles)
 
-        # --- Prepare the plan phase ---
-        if turn_state.is_plan:
-            self._pin_manual_for_plan()
-
         try:
             async for event in self._run_phase(
                 user_input,
                 config=config,
-                state=turn_state,
                 request_title=request_title,
             ):
                 if isinstance(event, ConversationTitle):
@@ -544,56 +515,16 @@ class SessionManager:
                         event.title, title_baseline,
                     )
                     continue
-
-                # The plan's approval is an ordinary tool gate: the pause
-                # reaches the front-end as AgentPaused, and the answer
-                # comes back through AgentLoop.answer_tool_call().  A
-                # successful call means the user granted it, which is the
-                # signal to move the turn into execution.  A malformed
-                # plan never pauses and never succeeds.
-                if (
-                    isinstance(event, ToolCallEnd)
-                    and event.tool_name == PROPOSE_PLAN_NAME
-                ):
-                    self._finish_proposal(event, turn_state)
-                elif (
-                    isinstance(event, ToolCallEnd)
-                    and event.tool_name == ENTER_PLAN_MODE_NAME
-                ):
-                    self._enter_plan_mode(event, turn_state)
-
-                if (
-                    isinstance(event, AgentFinished)
-                    and event.stopped
-                    and turn_state.is_plan
-                ):
-                    # The loop reports the denied tool generically; in a
-                    # plan turn that denial *is* the plan decision.
-                    event = AgentFinished(
-                        reason="Plan rejected by user.",
-                        usage=event.usage,
-                        stopped=True,
-                    )
-
                 yield event
         finally:
-            # The live list dies with the turn; keep its last contents
-            # for display.  A turn closed after a todo_write ran but
-            # before the update frame was emitted still shows the last
-            # list, and the next turn clears it.
-            self._todos_snapshot = turn_state.todos.items
-            # The finished turn's mode is the next turn's intent: an
-            # unapproved plan stays open, an approved one does not.
-            self._sm.next_pending_mode = turn_state.mode
             self._sm.mark_finished()
 
     async def cancel_turn(self) -> list[ToolCallEnd]:
         """Record a cancelled turn, repair state, and persist it.
 
-        The turn's final mode is already recorded as the next turn's
-        intent — a plan cancelled mid-approval stays open, so the next
-        message resumes planning instead of dropping to execution.  It
-        repairs the in-memory
+        The agent state survives the cancellation — a plan cancelled
+        mid-approval stays open, so the next message resumes planning
+        instead of dropping to execution.  It repairs the in-memory
         context: the partial messages stay so the next turn can continue
         from them, a dangling assistant ``tool_use`` is answered with a
         cancelled ``tool_result``, and a cancellation marker is appended
@@ -631,16 +562,49 @@ class SessionManager:
             for block in repaired
         ]
 
-    def set_permission_mode(self, mode: PermissionMode) -> None:
-        """Set the permission gating mode — the loop's gate reads the
-        shared manager, so the change takes effect automatically.
+    def enter_plan(self) -> None:
+        """Flag the next turn for plan mode (``/plan``, ``--plan``)."""
+        self.agent.enter_plan()
 
-        State-machine observers are notified too: gating feeds the UI's
-        session payload (``permission_mode``) but is not a transition, so
-        a gating flip (``/mode auto``, plan start pinning to manual) would
-        otherwise leave the web UI stale.
+    def set_mode(
+        self,
+        mode: AgentMode,
+        *,
+        permission_mode: PermissionMode | None = None,
+    ) -> None:
+        """Apply a manual mode intervention to the agent.
+
+        *permission_mode* rides in the same update, so leaving an open
+        plan and flipping gating is one change — and the web UI hears
+        about it once.
         """
-        self._perm_mgr.set_mode(mode)
+        if permission_mode is not None:
+            self._permission_seed = permission_mode
+        self.agent.set_mode(mode, permission_mode=permission_mode)
+
+    def set_permission_mode(self, mode: PermissionMode) -> None:
+        """Set the permission gating mode.
+
+        The seed carries the value across conversation switches.  A live
+        agent is updated in place — its state observer notifies the UI;
+        before the agent exists there is nothing else to tell, so the
+        state-machine observers are notified directly.
+        """
+        self._permission_seed = mode
+        if self._agent_impl is not None:
+            self._agent_impl.set_permission_mode(mode)
+        else:
+            self._sm.notify_observers()
+
+    def _on_agent_state_changed(self, state: AgentState) -> None:
+        """Mirror the agent's gating into the seed and refresh the UI.
+
+        A gating flip feeds the UI's session payload
+        (``permission_mode``) but is not a lifecycle transition, so the
+        state-machine observers — the web's ``session_info`` broadcaster
+        — must be told explicitly.
+        """
+        self._permission_seed = state.permission_mode
         self._sm.notify_observers()
 
     # ------------------------------------------------------------------
@@ -776,7 +740,6 @@ class SessionManager:
 
     async def _run_phase(
         self, user_input: str, *, config: TurnConfig,
-        state: AgentLoopState,
         request_title: bool = False,
     ) -> AsyncIterator[AgentEvent]:
         """Run one agent-loop phase and persist afterward.
@@ -792,7 +755,6 @@ class SessionManager:
             max_iterations=self._settings.max_iterations,
             stream=stream,
             request_title=request_title,
-            state=state,
         )
 
         usage: TokenUsage | None = None
@@ -801,11 +763,6 @@ class SessionManager:
             if isinstance(event, (AgentFinished, AgentCancelled)):
                 usage = event.usage
             yield event
-            if isinstance(event, ToolCallEnd):
-                update = state.todos.take_update()
-                if update is not None:
-                    self._todos_snapshot = update
-                    yield TodoUpdate(items=update)
 
         # Persist after the phase completes.
         await self._maybe_persist_phase(usage)
@@ -834,68 +791,6 @@ class SessionManager:
             await self.save()
 
     # ------------------------------------------------------------------
-    # Plan mode entry
-    # ------------------------------------------------------------------
-
-    def _enter_plan_mode(
-        self, event: ToolCallEnd, turn_state: AgentLoopState,
-    ) -> None:
-        """Mirror a successful plan entry into the cross-turn intent.
-
-        The tool itself has already flipped the turn state into PLAN and
-        spent its cycle.  This handler records that as the next turn's
-        mode (a successful result is the model's request; the user's
-        decision remains the later ``propose_plan`` gate) and pins
-        gating to MANUAL.  The gating flip notifies observers, so the
-        web label follows the entry.  Nothing is registered or
-        deregistered: availability is evaluated per call.
-        """
-        if event.result is None or not event.result.success:
-            return
-        self._sm.next_pending_mode = turn_state.mode
-        self._pin_manual_for_plan()
-
-    def _pin_manual_for_plan(self) -> None:
-        """Pin permission gating to MANUAL for the plan phase.
-
-        Every plan cycle starts from the safe baseline.  The gating flip
-        goes through :meth:`set_permission_mode` so observers (the web
-        UI's session-info broadcaster) see it.
-        """
-        self.set_permission_mode(PermissionMode.MANUAL)
-
-    # ------------------------------------------------------------------
-    # Plan proposal
-    # ------------------------------------------------------------------
-
-    def _arm_execution(self, turn_state: AgentLoopState) -> None:
-        """Mirror an approved proposal into the cross-turn intent.
-
-        The tool itself has already flipped the turn state to EXECUTE.
-        This handler records that as the next turn's mode and notifies
-        observers so the web label and gating state update.  Called
-        after the approved ``propose_plan`` call completes — a
-        successful result *is* the approval, since the tool only runs
-        when the gate granted it.
-        """
-        self._sm.next_pending_mode = turn_state.mode
-        self._sm.notify_observers()
-
-    def _finish_proposal(
-        self, event: ToolCallEnd, turn_state: AgentLoopState,
-    ) -> None:
-        """Switch to execution after an approved proposal.
-
-        A denied or feedback-redirected call never runs, so a successful
-        result is the user's approval.  A failure leaves the turn in
-        PLAN — the model sees the denial or the correction and may
-        propose again.
-        """
-        if event.result is None or not event.result.success:
-            return
-        self._arm_execution(turn_state)
-
-    # ------------------------------------------------------------------
     # The turn-reset warning
     # ------------------------------------------------------------------
 
@@ -907,20 +802,7 @@ class SessionManager:
         so the warning is the list's own unfinished state.  It is
         state-derived, not a one-shot event, so it survives reconnects.
         """
-        return has_unfinished_todos(self._todos_snapshot)
-
-    # ------------------------------------------------------------------
-    # Conversation scope
-    # ------------------------------------------------------------------
-
-    def _leave_plan_mode(self) -> None:
-        """Drop the cross-turn plan intent.
-
-        Plan mode is conversation-scoped: switching conversations (or
-        sessions) must not carry a plan into another transcript.  The
-        switch paths broadcast a fresh ``hello`` regardless.
-        """
-        self._sm.next_pending_mode = AgentMode.EXECUTE
+        return has_unfinished_todos(self.todos)
 
     # ==================================================================
     # Conversation management
@@ -939,10 +821,10 @@ class SessionManager:
         if self._ctx is None:
             return
 
-        # The todo list belongs to the conversation; a new one starts
-        # without any (it is never persisted).  Plan mode does too.
-        self._todos_snapshot = ()
-        self._leave_plan_mode()
+        # The agent state belongs to the conversation: a new one starts
+        # in EXECUTE with no todos.  Dropping the loop is what resets it;
+        # the gating seed rides along.
+        self._agent_impl = None
 
         if title and self._conv:
             self._conv.title = title.strip() or None
@@ -1040,12 +922,12 @@ class SessionManager:
                 self._storage_mgr.update_conversation(prev_conv)
             raise
 
-        # Reactivate the resumed conversation.
+        # Reactivate the resumed conversation.  The agent state belonged
+        # to the conversation we are leaving; the next access builds a
+        # fresh one in EXECUTE with the gating seed.
         conv.status = "active"
         self._conv = conv
-        self._todos_snapshot = ()
-        # The plan belonged to the conversation we are leaving.
-        self._leave_plan_mode()
+        self._agent_impl = None
         await self._activate_context()
 
     async def switch_session(self, session_id: str) -> None:
@@ -1100,8 +982,6 @@ class SessionManager:
         # one it was built with — and the state that belonged to the
         # session we are leaving.
         self._agent_impl = None
-        self._todos_snapshot = ()
-        self._leave_plan_mode()
 
         if self._ckpt_mgr is not None:
             self._ckpt_mgr.set_session(self._session.id)
@@ -1208,7 +1088,9 @@ class SessionManager:
 
         ``self._ctx`` is a stable reference — once created it never changes
         (activate() swaps the conversation inside it, not the instance
-        itself).  So AgentLoop can safely capture it in ``__init__``.
+        itself), so the loop captures it in ``__init__``.  The loop also
+        owns the agent state for the conversation's lifetime; the session
+        subscribes so a gating change can reach the UI.
         """
         if self._agent_impl is None:
             self._agent_impl = AgentLoop(
@@ -1216,7 +1098,9 @@ class SessionManager:
                 tool_manager=self._tool_manager,
                 settings=self._settings,
                 context=self._ctx,
+                permission_mode=self._permission_seed,
             )
+            self._agent_impl.add_observer(self._on_agent_state_changed)
         return self._agent_impl
 
     @property

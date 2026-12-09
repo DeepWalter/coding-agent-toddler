@@ -1,16 +1,10 @@
 """Session state machine — the lifecycle of a session's turns.
 
 The machine tracks only whether a session is idle, running a turn, or
-has finished its last turn.  It knows nothing about PLAN/EXECUTE: that
-is the turn's own mode (``AgentLoopState.mode``), seeded at turn start
-and written by the control tools during the turn.
-
-:attr:`SessionStateMachine.next_pending_mode` is the cross-turn
-plan/execute intent.  A user command (``/plan``, ``/mode plan|manual|
-auto``) sets it while the session is idle; the session writes the
-finished turn's mode back at turn end, which is what makes an
-unapproved plan sticky across messages.  The loop itself never sees the
-machine — it reads the turn's own state.
+has finished its last turn.  It knows nothing about plan/execute mode,
+gating, or todos: those belong to the agent's own long-lived state
+(:class:`~toddler.agent.state.AgentState`).  The loop itself never sees
+the machine.
 
 State diagram::
 
@@ -24,8 +18,6 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from enum import Enum
-
-from toddler.tools.base import AgentMode
 
 __all__ = [
     "SessionMode",
@@ -60,7 +52,7 @@ class SessionMode(Enum):
 
 
 class SessionStateMachine:
-    """Manages the session's lifecycle and the next turn's mode intent.
+    """Manages the session's turn lifecycle.
 
     Parameters
     ----------
@@ -75,7 +67,6 @@ class SessionStateMachine:
 
         sm = SessionStateMachine()
 
-        sm.next_pending_mode = AgentMode.PLAN   # /plan, before the turn
         sm.begin_turn()                    # IDLE -> RUNNING
         ...
         sm.mark_finished()                 # RUNNING -> FINISHED
@@ -101,7 +92,6 @@ class SessionStateMachine:
     ) -> None:
         self._mode = initial_mode
         self._previous_mode: SessionMode | None = None
-        self._next_pending_mode: AgentMode = AgentMode.EXECUTE
         # Observers notified after every successful transition.  The web
         # server subscribes to push ``mode_label`` / ``permission_mode`` /
         # ``gating_editable`` to the frontend whenever the lifecycle moves.
@@ -148,26 +138,6 @@ class SessionStateMachine:
         """The lifecycle state before the most recent transition."""
         return self._previous_mode
 
-    @property
-    def next_pending_mode(self) -> AgentMode:
-        """The plan/execute mode the next turn starts in.
-
-        Between turns this is the cross-turn plan intent: an unapproved
-        plan leaves it ``"plan"``, so the next message continues
-        planning.  During a turn it mirrors the turn's own mode, so the
-        UI's label follows a mid-turn entry or approval.
-        """
-        return self._next_pending_mode
-
-    @next_pending_mode.setter
-    def next_pending_mode(self, mode: AgentMode) -> None:
-        if mode not in (AgentMode.EXECUTE, AgentMode.PLAN):
-            raise ValueError(
-                f"next_pending_mode must be '{AgentMode.EXECUTE}' or "
-                f"'{AgentMode.PLAN}', got {mode!r}."
-            )
-        self._next_pending_mode = mode
-
     # ------------------------------------------------------------------
     # Transitions
     # ------------------------------------------------------------------
@@ -195,22 +165,18 @@ class SessionStateMachine:
         self.notify_observers()
         return True
 
-    def begin_turn(self, *, force_plan: bool = False) -> SessionMode:
+    def begin_turn(self) -> SessionMode:
         """Enter RUNNING for a new turn.
 
-        *force_plan* (``--plan``) overwrites the pending mode with PLAN.
-        Otherwise the pending mode is left as it is — an open plan from
-        the previous turn resumes, and an ordinary session starts in
-        EXECUTE.  Any leftover lifecycle state is normalized first.
+        Any leftover lifecycle state is normalized first.  The agent's
+        own mode is untouched — an open plan from the previous turn
+        resumes, and an ordinary conversation starts in EXECUTE.
 
         Returns
         -------
         SessionMode
             The new current mode (:attr:`SessionMode.RUNNING`).
         """
-        if force_plan:
-            self.next_pending_mode = AgentMode.PLAN
-
         # FINISHED (a normal end) and RUNNING (an interrupted end)
         # leftovers normalize through IDLE before the new turn.
         if self._mode is not SessionMode.IDLE:
@@ -221,10 +187,6 @@ class SessionStateMachine:
 
     def reset(self) -> None:
         """Reset to IDLE, discarding the leftover lifecycle state.
-
-        The pending mode is deliberately untouched: a plan left open by
-        the last turn still resumes.  :meth:`SessionManager` clears it
-        explicitly when the conversation changes.
 
         Observers are *not* notified — unlike :meth:`transition`.  This
         runs between turns, where the mode is not live.

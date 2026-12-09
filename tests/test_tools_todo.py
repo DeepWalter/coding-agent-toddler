@@ -10,7 +10,7 @@ from tests.mocks import (
     tool_use_response,
 )
 from toddler.agent.events import TodoUpdate
-from toddler.agent.loop_state import AgentLoopState
+from toddler.agent.state import AgentState
 from toddler.config.settings import Settings
 from toddler.session.database import SQLiteDatabase
 from toddler.session.manager import SessionManager
@@ -181,8 +181,8 @@ def test_tool_schema_uses_the_status_vocabulary():
     ]
 
 
-def _turn_state() -> AgentLoopState:
-    return AgentLoopState(mode=AgentMode.EXECUTE)
+def _turn_state() -> AgentState:
+    return AgentState(mode=AgentMode.EXECUTE)
 
 
 @pytest.mark.asyncio
@@ -195,7 +195,7 @@ async def test_tool_execute_replaces_the_turn_state():
             {"content": "one", "status": "in_progress"},
             {"content": "two", "status": "pending"},
         ],
-        loop_state=state,
+        agent_state=state,
     )
 
     assert result.success
@@ -212,7 +212,7 @@ async def test_tool_execute_clears_with_an_empty_list():
     state.todos.replace((TodoItem("one", TodoStatus.PENDING),))
     tool = TodoWriteTool()
 
-    result = await tool.execute(todos=[], loop_state=state)
+    result = await tool.execute(todos=[], agent_state=state)
 
     assert result.success
     assert state.todos.items == ()
@@ -229,7 +229,7 @@ async def test_tool_execute_returns_a_correctable_error():
             {"content": "one", "status": "in_progress"},
             {"content": "two", "status": "in_progress"},
         ],
-        loop_state=state,
+        agent_state=state,
     )
 
     assert not result.success
@@ -247,11 +247,11 @@ async def test_the_tool_holds_no_state_between_calls():
 
     await tool.execute(
         todos=[{"content": "first", "status": "pending"}],
-        loop_state=first,
+        agent_state=first,
     )
     await tool.execute(
         todos=[{"content": "second", "status": "pending"}],
-        loop_state=second,
+        agent_state=second,
     )
 
     assert [item.content for item in first.todos.items] == ["first"]

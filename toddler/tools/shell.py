@@ -21,7 +21,7 @@ from toddler.tools.policy import (
 from toddler.tools.registry import TOOL_CATALOG
 
 if TYPE_CHECKING:
-    from toddler.agent.loop_state import AgentLoopState
+    from toddler.agent.state import AgentState
 
 # ---------------------------------------------------------------------------
 # Command classification — patterns for safe vs dangerous commands
@@ -506,7 +506,7 @@ class Shell(BaseTool):
         command: str,
         working_dir: str | None = None,
         timeout: int | None = None,
-        *, loop_state: AgentLoopState | None = None,
+        *, agent_state: AgentState | None = None,
     ) -> ToolResult:
         cwd = str(_working_dir(working_dir))
         if working_dir and not Path(cwd).is_dir():

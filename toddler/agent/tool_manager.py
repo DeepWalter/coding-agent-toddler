@@ -1,10 +1,11 @@
 """ToolManager — the tool boundary one agent run talks to.
 
 The manager composes the session's tool stack — the registry, the
-availability policy, and the executor — behind one entry point.  The
-loop asks for schemas, a decision, a prompt, and the result; it never
-reaches into the pieces.  The permission manager travels in the turn
-state, so the live gating mode is the session's own object.
+availability policy, the permission policy, and the executor — behind one
+entry point.  The loop asks for schemas, a decision, a prompt, and the
+result; it never reaches into the pieces.  The permission policy is
+stateless about the mode: the manager reads the live gating mode from the
+agent state and passes it in on every decision.
 """
 
 from __future__ import annotations
@@ -14,11 +15,16 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any
 
-from toddler.agent.loop_state import AgentLoopState
+from toddler.agent.state import AgentState
 from toddler.agent.tool_availability import ToolAvailabilityPolicy
 from toddler.tools.base import BaseTool, ToolCall, ToolResult
 from toddler.tools.executor import CheckpointCallback, ToolExecutor
-from toddler.tools.policy import Decision, Permission, blocked_message
+from toddler.tools.policy import (
+    Decision,
+    Permission,
+    PermissionManager,
+    blocked_message,
+)
 from toddler.tools.prompts import (
     AnswerVerdict,
     PromptAnswer,
@@ -100,6 +106,7 @@ class ToolManager:
     ) -> None:
         self._registry = registry
         self._availability = ToolAvailabilityPolicy(registry)
+        self._permission_manager = PermissionManager()
         self._executor = ToolExecutor(
             registry, checkpoint_cb=checkpoint_cb,
         )
@@ -125,7 +132,7 @@ class ToolManager:
     # ------------------------------------------------------------------
 
     def unavailable_reason(
-        self, tool_name: str, state: AgentLoopState,
+        self, tool_name: str, state: AgentState,
     ) -> str | None:
         """Why *tool_name* may not run in *state*, else ``None``."""
         return self._availability.unavailable_reason(tool_name, state)
@@ -135,13 +142,15 @@ class ToolManager:
     # ------------------------------------------------------------------
 
     def decision_for(
-        self, call: ToolCall, state: AgentLoopState,
+        self, call: ToolCall, state: AgentState,
     ) -> ToolDecision:
-        """Classify *call* and consult the gate's mode from *state*.
+        """Classify *call* and consult the gate with *state*'s mode.
 
         Unknown tool -> ``Decision.ALLOW`` (the executor owns the
         "Unknown tool" path).  A classification failure logs and asks;
-        ``permission=None`` makes it checkpoint as mutating.
+        ``permission=None`` makes it checkpoint as mutating.  The
+        permission policy is stateless — the live mode rides in from the
+        state on every decision.
         """
         tool = self._registry.get(call.tool_name)
         if tool is None:
@@ -155,7 +164,10 @@ class ToolManager:
             )
             return ToolDecision(None, Decision.ASK)
         return ToolDecision(
-            perm, state.permission_manager.decide(perm, scope),
+            perm,
+            self._permission_manager.decide(
+                perm, scope, state.permission_mode,
+            ),
         )
 
     # ------------------------------------------------------------------
@@ -182,7 +194,7 @@ class ToolManager:
         self,
         call: ToolCall,
         *,
-        state: AgentLoopState,
+        state: AgentState,
         decision: ToolDecision,
         extra_params: dict[str, Any] | None = None,
     ) -> ToolResult:
@@ -194,10 +206,10 @@ class ToolManager:
         *extra_params* for a paused ask-user call.  An unknown tool is
         answered by the executor's "Unknown tool" result.
 
-        Every call also receives ``loop_state=state`` — the same mutable
-        object the loop holds, so a mode or todo change is visible to
-        the next call.  Tools that do not act on the turn ignore the
-        keyword.
+        Every call also receives ``agent_state=state`` — the same
+        mutable object the loop holds, so a mode or todo change is
+        visible to the next call.  Tools that do not act on the agent
+        state ignore the keyword.
         """
         reason = self.unavailable_reason(call.tool_name, state)
         if reason is not None:
@@ -209,7 +221,7 @@ class ToolManager:
                 error=reason,
             )
         injected = dict(extra_params or {})
-        injected["loop_state"] = state
+        injected["agent_state"] = state
         return await self._executor.execute(
             call,
             mutating=decision.mutating,
@@ -220,7 +232,7 @@ class ToolManager:
         self,
         call: ToolCall,
         *,
-        state: AgentLoopState,
+        state: AgentState,
         decision: ToolDecision,
         verdict: AnswerVerdict | None = None,
         answers: list[PromptAnswer] | None = None,

@@ -13,8 +13,8 @@ Two kinds of rule live in this module:
 - **Dynamic** — ``enter_plan_mode`` additionally gets one entry per turn
   and is refused while the todo list has unfinished items.
 
-The rules read the turn's live :class:`~toddler.agent.loop_state.
-AgentLoopState`, so a ``enter_plan_mode`` earlier in the same assistant
+The rules read the turn's live :class:`~toddler.agent.state.
+AgentState`, so a ``enter_plan_mode`` earlier in the same assistant
 message is seen by the calls after it.
 
 The loop checks availability before the permission gate (so an
@@ -25,7 +25,7 @@ as defense in depth.
 
 from __future__ import annotations
 
-from toddler.agent.loop_state import AgentLoopState
+from toddler.agent.state import AgentState
 from toddler.tools.base import AgentMode, BaseTool
 from toddler.tools.plan import ENTER_PLAN_MODE_NAME, PROPOSE_PLAN_NAME
 from toddler.tools.registry import ToolRegistry
@@ -89,7 +89,7 @@ class ToolAvailabilityPolicy:
         self._registry = registry
 
     def unavailable_reason(
-        self, tool_name: str, state: AgentLoopState,
+        self, tool_name: str, state: AgentState,
     ) -> str | None:
         """Why *tool_name* may not be called in *state*, or ``None`` if it may.
 

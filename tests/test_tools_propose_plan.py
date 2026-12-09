@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from toddler.agent.loop_state import AgentLoopState
+from toddler.agent.state import AgentState
 from toddler.tools import HIDDEN_TOOL_NAMES
 from toddler.tools.base import AgentMode
 from toddler.tools.plan import (
@@ -116,11 +116,11 @@ def test_the_tool_is_interactive_and_drawn():
 
 @pytest.mark.asyncio
 async def test_execute_returns_the_execution_contract_and_arms_execution():
-    state = AgentLoopState(mode=AgentMode.PLAN)
+    state = AgentState(mode=AgentMode.PLAN)
 
     result = await _tool().execute(
         title="Fix auth", plan_markdown="# Plan\n\nDo it.",
-        loop_state=state,
+        agent_state=state,
     )
 
     assert result.success
@@ -132,10 +132,10 @@ async def test_execute_returns_the_execution_contract_and_arms_execution():
 
 @pytest.mark.asyncio
 async def test_a_malformed_plan_leaves_the_turn_in_plan():
-    state = AgentLoopState(mode=AgentMode.PLAN)
+    state = AgentState(mode=AgentMode.PLAN)
 
     result = await _tool().execute(
-        title="T", plan_markdown="", loop_state=state,
+        title="T", plan_markdown="", agent_state=state,
     )
 
     assert not result.success

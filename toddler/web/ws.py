@@ -298,10 +298,10 @@ async def _cmd_set_mode(
     mgr = state.session_mgr
     if mode == "plan":
         # Plan flags the *next* turn, so it can only be set while idle.
-        # The busy check and the flag flip run under the busy lock — a
-        # turn starting on another tab cannot slip in between (same
+        # The busy check and the state change run under the busy lock —
+        # a turn starting on another tab cannot slip in between (same
         # TOCTOU window as the mutating slash commands).  Gating drops
-        # to manual, as in the CLI's ``/mode plan``.
+        # to manual in the same update, as in the CLI's ``/mode plan``.
         async with state.runner.mutation_guard() as acquired:
             if not acquired:
                 await _send_error(
@@ -309,8 +309,7 @@ async def _cmd_set_mode(
                     "Plan mode can only be set while the agent is idle.",
                 )
                 return
-            mgr.state_machine.next_pending_mode = AgentMode.PLAN
-            mgr.set_permission_mode(PermissionMode.MANUAL)
+            mgr.enter_plan()
     else:
         # A live gating flip — a single synchronous set read per tool
         # approval, so no busy lock is needed (same as answer_tool).
@@ -319,8 +318,8 @@ async def _cmd_set_mode(
         # awaiting approval.  An open plan between turns (left by a
         # rejected or cancelled proposal) is editable and manual/auto
         # leaves it — the same exit as ``/mode manual|auto``.
-        sm = mgr.state_machine
-        if sm.next_pending_mode == AgentMode.PLAN:
+        gating = PermissionMode(mode)
+        if mgr.agent_mode is AgentMode.PLAN:
             async with state.runner.mutation_guard() as acquired:
                 if not acquired:
                     await _send_error(
@@ -328,18 +327,16 @@ async def _cmd_set_mode(
                         "Gating is fixed to manual until the plan is approved.",
                     )
                     return
-                sm.next_pending_mode = AgentMode.EXECUTE
-                mgr.set_permission_mode(PermissionMode(mode))
+                # One update: leave the plan and set gating together.
+                mgr.set_mode(
+                    AgentMode.EXECUTE, permission_mode=gating,
+                )
         else:
-            # ``/mode manual|auto`` clears an explicit plan intent.
-            sm.next_pending_mode = AgentMode.EXECUTE
-            mgr.set_permission_mode(PermissionMode(mode))
+            mgr.set_permission_mode(gating)
     await websocket.send_json(_ack_frame("set_mode", True))
-    # Broadcast the new mode_label/permission_mode so every tab's pill
-    # (and the status bar) updates — the ack alone leaves other tabs stale.
-    state.runner.broadcast(session_info_frame(
-        state.session_mgr, str(state.repo_root),
-    ))
+    # No explicit broadcast: the state observer (the agent's, or the
+    # state machine's when no agent exists yet) pushed the new
+    # mode_label/permission_mode to every tab before the ack.
 
 
 async def _cmd_ping(websocket: WebSocket, state: WebAppState, raw: dict) -> None:

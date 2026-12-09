@@ -2,9 +2,9 @@
 
 :class:`PermissionManager` answers the tier question — read, write,
 shell, interact — and :class:`FileScopePolicy` answers the reach
-question — workspace, external, restricted.  The session builds one of
-each and hands them to the loop and the tools; the gate asks both about
-every call, and this module is the only place either answer is decided.
+question — workspace, external, restricted.  The tool boundary builds one
+of each; the gate asks both about every call, and this module is the only
+place either answer is decided.
 """
 
 from __future__ import annotations
@@ -323,34 +323,24 @@ class FileScopePolicy:
 
 
 class PermissionManager:
-    """The session's gating policy — the mode, and what it decides.
+    """The gating policy — what a tier reaching a scope decides.
 
-    Owned by :class:`~toddler.session.manager.SessionManager` and shared
-    with :class:`~toddler.agent.loop.AgentLoop`, so the loop always sees
-    the live mode without coupling to the state machine.  The loop's gate
-    is the only caller of :meth:`decide`, and it is the only thing
-    standing between a tool call and its execution.
-
-    Parameters
-    ----------
-    mode:
-        Initial gating mode (defaults to :attr:`PermissionMode.MANUAL`).
+    Stateless about the mode: the caller passes the agent's live
+    :class:`PermissionMode` into every :meth:`decide`, so the policy can
+    be shared without mirroring the agent state.  The loop's gate is the
+    only caller, and it is the only thing standing between a tool call
+    and its execution.
     """
 
-    def __init__(self, mode: PermissionMode = PermissionMode.MANUAL) -> None:
-        self._mode = mode
-
-    @property
-    def mode(self) -> PermissionMode:
-        """The current permission gating mode."""
-        return self._mode
-
-    def set_mode(self, mode: PermissionMode) -> None:
-        """Replace the current permission gating mode."""
-        self._mode = mode
-
-    def decide(self, perm: Permission, scope: FileScope) -> Decision:
+    def decide(
+        self,
+        perm: Permission,
+        scope: FileScope,
+        mode: PermissionMode,
+    ) -> Decision:
         """What to do with a call of tier *perm* reaching *scope*.
+
+        *mode* is the agent's live gating mode, read from its state.
 
         This is the **single source of truth** for the gating policy —
         no mirrored logic to keep in sync.
@@ -375,7 +365,7 @@ class PermissionManager:
             return Decision.ASK
         if perm in (Permission.READ, Permission.SHELL_SAFE):
             return Decision.ALLOW
-        if perm is Permission.WRITE and self._mode is PermissionMode.AUTO:
+        if perm is Permission.WRITE and mode is PermissionMode.AUTO:
             return Decision.ALLOW
         # WRITE under MANUAL, SHELL_DANGEROUS in both, and any tier a
         # later tool introduces — a new tier has to ask before it may run.

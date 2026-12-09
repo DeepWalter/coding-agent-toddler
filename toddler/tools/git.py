@@ -17,7 +17,7 @@ from toddler.tools.policy import Permission
 from toddler.tools.registry import TOOL_CATALOG
 
 if TYPE_CHECKING:
-    from toddler.agent.loop_state import AgentLoopState
+    from toddler.agent.state import AgentState
 
 # ---------------------------------------------------------------------------
 # Shared helpers
@@ -147,7 +147,7 @@ class GitStatus(_RepoScopedTool):
 
     async def execute(
         self, repo_path: str | None = None,
-        *, loop_state: AgentLoopState | None = None,
+        *, agent_state: AgentState | None = None,
     ) -> ToolResult:
         cwd = _resolve_repo_path(repo_path)
         try:
@@ -222,7 +222,7 @@ class GitDiff(_RepoScopedTool):
         staged: bool = False,
         target: str | None = None,
         commit: str | None = None,
-        *, loop_state: AgentLoopState | None = None,
+        *, agent_state: AgentState | None = None,
     ) -> ToolResult:
         cwd = _resolve_repo_path(repo_path)
         args: list[str] = ["diff", "--no-color"]
@@ -305,7 +305,7 @@ class GitLog(_RepoScopedTool):
         max_count: int = 20,
         oneline: bool = False,
         path: str | None = None,
-        *, loop_state: AgentLoopState | None = None,
+        *, agent_state: AgentState | None = None,
     ) -> ToolResult:
         cwd = _resolve_repo_path(repo_path)
         args: list[str] = ["log", f"-n{max_count}", "--no-color"]
@@ -376,7 +376,7 @@ class GitCommit(_RepoScopedTool):
 
     async def execute(
         self, message: str, repo_path: str | None = None,
-        *, loop_state: AgentLoopState | None = None,
+        *, agent_state: AgentState | None = None,
     ) -> ToolResult:
         cwd = _resolve_repo_path(repo_path)
         try:
@@ -460,7 +460,7 @@ class GitBranch(_RepoScopedTool):
         name: str | None = None,
         delete: str | None = None,
         remote: bool = False,
-        *, loop_state: AgentLoopState | None = None,
+        *, agent_state: AgentState | None = None,
     ) -> ToolResult:
         cwd = _resolve_repo_path(repo_path)
 

@@ -29,7 +29,7 @@ from toddler.tools.prompts import (
 from toddler.tools.registry import TOOL_CATALOG
 
 if TYPE_CHECKING:
-    from toddler.agent.loop_state import AgentLoopState
+    from toddler.agent.state import AgentState
 
 __all__ = [
     "ENTER_PLAN_MODE_NAME",
@@ -137,16 +137,17 @@ class EnterPlanModeTool(BaseTool):
         return Permission.READ
 
     async def execute(
-        self, *, loop_state: AgentLoopState | None = None,
+        self, *, agent_state: AgentState | None = None,
     ) -> ToolResult:
         """Switch the turn into PLAN and return the research contract."""
-        if loop_state is None:
+        if agent_state is None:
             return _no_turn_state(self.name)
         # The availability check has already established EXECUTE mode, a
         # spent-or-unspent cycle, and no open todos.  Mutate last: the
-        # turn changes only because this call succeeded.
-        loop_state.mode = AgentMode.PLAN
-        loop_state.plan_entries += 1
+        # state changes only because this call succeeded.  The gating pin
+        # to MANUAL is part of the same update.
+        agent_state.enter_plan()
+        agent_state.plan_entries += 1
         return ToolResult(
             tool_name=self.name,
             success=True,
@@ -250,7 +251,7 @@ class ProposePlanTool(BaseTool):
 
     async def execute(
         self, title: object, plan_markdown: object, *,
-        loop_state: AgentLoopState | None = None,
+        agent_state: AgentState | None = None,
     ) -> ToolResult:
         """Return the approval ack after the user granted the call.
 
@@ -259,7 +260,7 @@ class ProposePlanTool(BaseTool):
         flips only after validation succeeds, so a malformed plan leaves
         the turn in PLAN.
         """
-        if loop_state is None:
+        if agent_state is None:
             return _no_turn_state(self.name)
         try:
             plan = Plan.from_arguments(
@@ -275,7 +276,7 @@ class ProposePlanTool(BaseTool):
                     "Send the complete corrected plan."
                 ),
             )
-        loop_state.mode = AgentMode.EXECUTE
+        agent_state.mode = AgentMode.EXECUTE
         return ToolResult(
             tool_name=self.name,
             success=True,
