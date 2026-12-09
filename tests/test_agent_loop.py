@@ -44,8 +44,7 @@ from toddler.llm import (
 )
 from toddler.llm.base import BaseLLMProvider
 from toddler.tools.base import (
-    MODE_EXECUTE,
-    MODE_PLAN,
+    AgentMode,
     BaseTool,
     ToolCall,
     ToolResult,
@@ -727,7 +726,7 @@ class TestPermissionMode:
         )
 
         state = AgentLoopState(
-            mode=MODE_EXECUTE, permission_manager=perm_mgr,
+            mode=AgentMode.EXECUTE, permission_manager=perm_mgr,
         )
         gen = loop.run("Write this", config=TEST_TURN_CONFIG, state=state)
         events = []
@@ -769,7 +768,7 @@ class TestPermissionMode:
         )
 
         state = AgentLoopState(
-            mode=MODE_EXECUTE, permission_manager=perm_mgr,
+            mode=AgentMode.EXECUTE, permission_manager=perm_mgr,
         )
         gen = loop.run(
             "Delete everything", config=TEST_TURN_CONFIG, state=state,
@@ -810,7 +809,7 @@ class TestPermissionMode:
         )
 
         state = AgentLoopState(
-            mode=MODE_EXECUTE, permission_manager=perm_mgr,
+            mode=AgentMode.EXECUTE, permission_manager=perm_mgr,
         )
         gen = loop.run("Write this", config=TEST_TURN_CONFIG, state=state)
         events = []
@@ -848,7 +847,7 @@ class TestPermissionMode:
         )
 
         state = AgentLoopState(
-            mode=MODE_EXECUTE, permission_manager=perm_mgr,
+            mode=AgentMode.EXECUTE, permission_manager=perm_mgr,
         )
         gen = loop.run("Write this", config=TEST_TURN_CONFIG, state=state)
         events = []
@@ -937,7 +936,7 @@ class TestApproveAndRunAutomatic:
     ):
         tool = AutoApproveGateTool()
         loop = self._loop(tool, self._responses(), settings, conv_ctx)
-        state = AgentLoopState(mode=MODE_EXECUTE)
+        state = AgentLoopState(mode=AgentMode.EXECUTE)
 
         events = await self._run(loop, state)
 
@@ -952,7 +951,7 @@ class TestApproveAndRunAutomatic:
         tool = AutoApproveGateTool()
         tool.should_fail = True
         loop = self._loop(tool, self._responses(), settings, conv_ctx)
-        state = AgentLoopState(mode=MODE_EXECUTE)
+        state = AgentLoopState(mode=AgentMode.EXECUTE)
 
         events = await self._run(loop, state)
 
@@ -1012,7 +1011,7 @@ class TestFileScopeGating:
             registry = ToolRegistry()
             registry.register(PathTool(scope_policy=policy))
             state = AgentLoopState(
-                mode=MODE_EXECUTE,
+                mode=AgentMode.EXECUTE,
                 permission_manager=PermissionManager(mode),
             )
             return AgentLoop(
@@ -1360,7 +1359,7 @@ class TestApprovalChannel:
                 parameters={"content": "unapproved"},
             ),
             ToolDecision(Permission.WRITE, Decision.ASK),
-            AgentLoopState(mode=MODE_EXECUTE),
+            AgentLoopState(mode=AgentMode.EXECUTE),
         )
 
         assert not result.success
@@ -1985,7 +1984,7 @@ class TestUserQuestions:
         pauses = []
         ends = []
         state = AgentLoopState(
-            mode=MODE_EXECUTE,
+            mode=AgentMode.EXECUTE,
             permission_manager=PermissionManager(PermissionMode.AUTO),
         )
         async for event in loop.run(
@@ -2529,7 +2528,7 @@ class TestTurnStopping:
                 parameters={"content": "x"},
             ),
             ToolDecision(Permission.WRITE, Decision.DENY),
-            AgentLoopState(mode=MODE_EXECUTE),
+            AgentLoopState(mode=AgentMode.EXECUTE),
         )
         assert not result.success
         assert effect is CallEffect.CONTINUE
@@ -2606,7 +2605,7 @@ class TestRequestReminder:
     ):
         todos = TodoState()
         todos.replace((TodoItem("Do the thing", TodoStatus.PENDING),))
-        state = AgentLoopState(mode=MODE_EXECUTE, todos=todos)
+        state = AgentLoopState(mode=AgentMode.EXECUTE, todos=todos)
         llm = MockLLMProvider()
         loop = AgentLoop(
             llm, manager, settings,
@@ -2665,7 +2664,7 @@ class _PlanOnlyWriteTool(_TrackingWriteTool):
     """A WRITE tool declared PLAN-only — refused in an EXECUTE turn."""
 
     name = "tracking"
-    available_modes = frozenset({MODE_PLAN})
+    available_modes = frozenset({AgentMode.PLAN})
 
 
 class TestAvailabilityPreGate:
@@ -2732,7 +2731,7 @@ class TestAvailabilityPreGate:
 
         gen = loop.run(
             "do it", config=TEST_TURN_CONFIG,
-            state=AgentLoopState(mode=MODE_PLAN),
+            state=AgentLoopState(mode=AgentMode.PLAN),
         )
         paused = None
         async for event in gen:

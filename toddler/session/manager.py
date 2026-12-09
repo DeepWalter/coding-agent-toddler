@@ -43,7 +43,7 @@ from toddler.session.models import MAX_TITLE_LENGTH, Conversation, Session
 from toddler.session.state_machine import SessionStateMachine
 from toddler.session.storage import StorageManager
 from toddler.tools import create_default_registry
-from toddler.tools.base import MODE_EXECUTE, MODE_PLAN, ToolResult
+from toddler.tools.base import AgentMode, ToolResult
 from toddler.tools.plan import ENTER_PLAN_MODE_NAME, PROPOSE_PLAN_NAME
 from toddler.tools.policy import (
     FileScopePolicy,
@@ -309,7 +309,7 @@ class SessionManager:
         turn.  Otherwise returns the permission gating label —
         ``"MANUAL"`` or ``"AUTO"``.
         """
-        if self._sm.next_pending_mode == MODE_PLAN:
+        if self._sm.next_pending_mode == AgentMode.PLAN:
             return "PLAN"
         return self.permission_mode.value.upper()
 
@@ -519,7 +519,7 @@ class SessionManager:
         # list for this turn.
         turn_state = AgentLoopState(
             mode=self._sm.next_pending_mode,
-            plan_entries=int(self._sm.next_pending_mode == MODE_PLAN),
+            plan_entries=int(self._sm.next_pending_mode == AgentMode.PLAN),
             permission_manager=self._perm_mgr,
         )
 
@@ -920,7 +920,7 @@ class SessionManager:
         sessions) must not carry a plan into another transcript.  The
         switch paths broadcast a fresh ``hello`` regardless.
         """
-        self._sm.next_pending_mode = MODE_EXECUTE
+        self._sm.next_pending_mode = AgentMode.EXECUTE
 
     # ==================================================================
     # Conversation management

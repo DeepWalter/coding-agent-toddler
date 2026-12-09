@@ -16,7 +16,7 @@ from enum import StrEnum
 from typing import TYPE_CHECKING
 
 from toddler.tools.base import (
-    MODE_EXECUTE,
+    AgentMode,
     BaseTool,
     ToolResult,
     _no_turn_state,
@@ -269,7 +269,7 @@ class TodoWriteTool(BaseTool):
     visible = False
 
     #: Progress tracking belongs to execution; plan turns are read-only.
-    available_modes = frozenset({MODE_EXECUTE})
+    available_modes = frozenset({AgentMode.EXECUTE})
 
     @property
     def permission(self) -> Permission:

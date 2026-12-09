@@ -21,7 +21,7 @@ from toddler.session.state_machine import (
     SessionMode,
     SessionStateMachine,
 )
-from toddler.tools.base import MODE_EXECUTE, MODE_PLAN
+from toddler.tools.base import AgentMode
 from toddler.tools.plan import Plan
 from toddler.tools.policy import Decision, FileScope, Permission, PermissionMode
 from toddler.tools.prompts import PromptAnswer
@@ -52,19 +52,19 @@ class TestSessionStateMachineTransitions:
 
     def test_the_pending_mode_defaults_to_execute(self, sm):
         sm.begin_turn()
-        assert sm.next_pending_mode == MODE_EXECUTE
+        assert sm.next_pending_mode == AgentMode.EXECUTE
 
     def test_force_plan_sets_the_next_turns_mode(self, sm):
         sm.begin_turn(force_plan=True)
-        assert sm.next_pending_mode == MODE_PLAN
+        assert sm.next_pending_mode == AgentMode.PLAN
         assert sm.current_mode == SessionMode.RUNNING
 
     def test_a_pending_plan_resumes_on_the_next_turn(self, sm):
         """The cross-turn intent is not consumed by begin_turn: the
         session rewrites it from the finished turn's mode."""
-        sm.next_pending_mode = MODE_PLAN
+        sm.next_pending_mode = AgentMode.PLAN
         sm.begin_turn()
-        assert sm.next_pending_mode == MODE_PLAN
+        assert sm.next_pending_mode == AgentMode.PLAN
 
     def test_a_pending_mode_must_be_execute_or_plan(self, sm):
         with pytest.raises(ValueError, match="next_pending_mode"):
@@ -98,10 +98,10 @@ class TestSessionStateMachineTransitions:
     def test_reset_keeps_the_pending_mode(self, sm):
         """Switching conversations clears it explicitly; reset itself
         does not, so a plan can outlive its turn."""
-        sm.next_pending_mode = MODE_PLAN
+        sm.next_pending_mode = AgentMode.PLAN
         sm.begin_turn()
         sm.reset()
-        assert sm.next_pending_mode == MODE_PLAN
+        assert sm.next_pending_mode == AgentMode.PLAN
 
     def test_invalid_transition_returns_false(self, sm):
         assert sm.transition(SessionMode.FINISHED) is False
@@ -336,7 +336,7 @@ class TestSessionManagerPlanWorkflow:
         assert len([e for e in remaining if isinstance(e, AgentFinished)]) == 1
         # The approved turn hands EXECUTE to the next message, and the
         # session lifecycle settles in FINISHED.
-        assert session_mgr.state_machine.next_pending_mode == MODE_EXECUTE
+        assert session_mgr.state_machine.next_pending_mode == AgentMode.EXECUTE
         assert (
             session_mgr.state_machine.current_mode
             is SessionMode.FINISHED
@@ -457,7 +457,7 @@ class TestSessionManagerPlanWorkflow:
         assert finished[0].stopped is True
         assert finished[0].reason == "Plan rejected by user."
         # The rejected plan stays open for the next message.
-        assert session_mgr.state_machine.next_pending_mode == MODE_PLAN
+        assert session_mgr.state_machine.next_pending_mode == AgentMode.PLAN
 
     @pytest.mark.asyncio
     async def test_denied_plan_resumes_on_the_next_turn(
@@ -493,7 +493,7 @@ class TestSessionManagerPlanWorkflow:
         await self._collect(session_mgr.process_turn(
             "refactor the database layer", force_plan=True,
         ))
-        assert session_mgr.state_machine.next_pending_mode == MODE_PLAN
+        assert session_mgr.state_machine.next_pending_mode == AgentMode.PLAN
 
     @pytest.mark.asyncio
     async def test_new_conversation_leaves_an_open_plan(
@@ -508,17 +508,17 @@ class TestSessionManagerPlanWorkflow:
         _, paused = await self._until_paused(gen)
         assert await self._answer(session_mgr, paused, 2) is True
         await self._collect(gen)
-        assert session_mgr.state_machine.next_pending_mode == MODE_PLAN
+        assert session_mgr.state_machine.next_pending_mode == AgentMode.PLAN
 
         await session_mgr.new_conversation()
-        assert session_mgr.state_machine.next_pending_mode == MODE_EXECUTE
-        assert session_mgr.state_machine.next_pending_mode == MODE_EXECUTE
+        assert session_mgr.state_machine.next_pending_mode == AgentMode.EXECUTE
+        assert session_mgr.state_machine.next_pending_mode == AgentMode.EXECUTE
 
     @pytest.mark.asyncio
     async def test_new_conversation_clears_a_pending_plan(self, session_mgr):
-        session_mgr.state_machine.next_pending_mode = MODE_PLAN
+        session_mgr.state_machine.next_pending_mode = AgentMode.PLAN
         await session_mgr.new_conversation()
-        assert session_mgr.state_machine.next_pending_mode == MODE_EXECUTE
+        assert session_mgr.state_machine.next_pending_mode == AgentMode.EXECUTE
 
     @pytest.mark.asyncio
     async def test_resume_conversation_leaves_an_open_plan(
@@ -536,10 +536,10 @@ class TestSessionManagerPlanWorkflow:
         _, paused = await self._until_paused(gen)
         assert await self._answer(session_mgr, paused, 2) is True
         await self._collect(gen)
-        assert session_mgr.state_machine.next_pending_mode == MODE_PLAN
+        assert session_mgr.state_machine.next_pending_mode == AgentMode.PLAN
 
         await session_mgr.resume_conversation(first)
-        assert session_mgr.state_machine.next_pending_mode == MODE_EXECUTE
+        assert session_mgr.state_machine.next_pending_mode == AgentMode.EXECUTE
 
     @pytest.mark.asyncio
     async def test_feedback_reproposes(self, session_mgr, llm):
@@ -633,7 +633,7 @@ class TestSessionManagerPlanWorkflow:
         assert any(isinstance(e, AgentCancelled) for e in remaining)
         # Cancelling the pause keeps the plan open; the turn itself is
         # over.
-        assert session_mgr.state_machine.next_pending_mode == MODE_PLAN
+        assert session_mgr.state_machine.next_pending_mode == AgentMode.PLAN
         assert (
             session_mgr.state_machine.current_mode
             is SessionMode.FINISHED
@@ -681,7 +681,7 @@ class TestSessionManagerPlanWorkflow:
     ):
         llm._sequence = [_proposal()]
         session_mgr.set_permission_mode(PermissionMode.AUTO)
-        session_mgr.state_machine.next_pending_mode = MODE_PLAN
+        session_mgr.state_machine.next_pending_mode = AgentMode.PLAN
         gen = session_mgr.process_turn("make this better")
         await self._until_paused(gen)
         assert session_mgr.permission_mode is PermissionMode.MANUAL
@@ -855,7 +855,7 @@ class TestSessionManagerPlanWorkflow:
         assert "unfinished items" in (ends[0].result.error or "")
         assert ends[1].result is not None
         assert ends[1].result.success
-        assert session_mgr.state_machine.next_pending_mode == MODE_PLAN
+        assert session_mgr.state_machine.next_pending_mode == AgentMode.PLAN
 
     @pytest.mark.asyncio
     async def test_a_later_call_in_the_same_message_fails_cleanly(
@@ -1123,7 +1123,7 @@ class TestSessionManagerPlanWorkflow:
         self, session_mgr, llm,
     ):
         session_mgr._todos_snapshot = (TodoItem("Keep me", TodoStatus.PENDING),)
-        session_mgr.state_machine.next_pending_mode = MODE_PLAN
+        session_mgr.state_machine.next_pending_mode = AgentMode.PLAN
         llm._sequence = [_proposal()]
         gen = session_mgr.process_turn("continue")
         events, paused = await self._until_paused(gen)
@@ -1138,14 +1138,14 @@ class TestSessionManagerPlanWorkflow:
         # turn, and every turn starts with an empty list.
         assert session_mgr.todo_reset_warning is False
 
-        session_mgr.state_machine.next_pending_mode = MODE_PLAN
+        session_mgr.state_machine.next_pending_mode = AgentMode.PLAN
         assert session_mgr.todo_reset_warning is False
 
         session_mgr._todos_snapshot = (TodoItem("a", TodoStatus.PENDING),)
         assert session_mgr.todo_reset_warning is True
 
         # Still true while a plan is armed and while one is open.
-        session_mgr.state_machine.next_pending_mode = MODE_PLAN
+        session_mgr.state_machine.next_pending_mode = AgentMode.PLAN
         assert session_mgr.todo_reset_warning is True
 
         session_mgr._todos_snapshot = (TodoItem("a", TodoStatus.COMPLETED),)

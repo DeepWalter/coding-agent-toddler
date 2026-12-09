@@ -13,8 +13,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from toddler.tools.base import (
-    MODE_EXECUTE,
-    MODE_PLAN,
+    AgentMode,
     BaseTool,
     ToolResult,
     _no_turn_state,
@@ -125,7 +124,7 @@ class EnterPlanModeTool(BaseTool):
     parameters = {"type": "object", "properties": {}}
 
     #: Planning is entered from execution, not from within planning.
-    available_modes = frozenset({MODE_EXECUTE})
+    available_modes = frozenset({AgentMode.EXECUTE})
 
     #: The call takes no arguments — the model's rationale is the prose
     #: around it, not a schema field.
@@ -146,7 +145,7 @@ class EnterPlanModeTool(BaseTool):
         # The availability check has already established EXECUTE mode, a
         # spent-or-unspent cycle, and no open todos.  Mutate last: the
         # turn changes only because this call succeeded.
-        loop_state.mode = MODE_PLAN
+        loop_state.mode = AgentMode.PLAN
         loop_state.plan_entries += 1
         return ToolResult(
             tool_name=self.name,
@@ -203,7 +202,7 @@ class ProposePlanTool(BaseTool):
     require_description_parameter = False
 
     #: The proposal belongs to the research phase.
-    available_modes = frozenset({MODE_PLAN})
+    available_modes = frozenset({AgentMode.PLAN})
 
     @property
     def permission(self) -> Permission:
@@ -276,7 +275,7 @@ class ProposePlanTool(BaseTool):
                     "Send the complete corrected plan."
                 ),
             )
-        loop_state.mode = MODE_EXECUTE
+        loop_state.mode = AgentMode.EXECUTE
         return ToolResult(
             tool_name=self.name,
             success=True,

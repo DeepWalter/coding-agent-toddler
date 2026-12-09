@@ -30,7 +30,7 @@ from typing import TYPE_CHECKING
 
 from toddler.config import defaults
 from toddler.session.lock import SessionInUseError
-from toddler.tools.base import MODE_EXECUTE, MODE_PLAN
+from toddler.tools.base import AgentMode
 from toddler.tools.policy import PermissionMode
 
 if TYPE_CHECKING:
@@ -277,7 +277,7 @@ class SlashCommandDispatcher:
 
     async def _cmd_plan(self, _args: str) -> CommandResult:
         """``/plan`` — set the next turn's mode to PLAN."""
-        self._session_mgr.state_machine.next_pending_mode = MODE_PLAN
+        self._session_mgr.state_machine.next_pending_mode = AgentMode.PLAN
         self._session_mgr.set_permission_mode(PermissionMode.MANUAL)
         return CommandResult(
             continue_repl=True,
@@ -302,7 +302,7 @@ class SlashCommandDispatcher:
             )
 
         if sub in ("p", "plan"):
-            self._session_mgr.state_machine.next_pending_mode = MODE_PLAN
+            self._session_mgr.state_machine.next_pending_mode = AgentMode.PLAN
             self._session_mgr.set_permission_mode(PermissionMode.MANUAL)
             return CommandResult(
                 continue_repl=True,
@@ -343,7 +343,7 @@ class SlashCommandDispatcher:
         open plan — left by a rejected or cancelled plan turn — would
         resume on the next message.
         """
-        self._session_mgr.state_machine.next_pending_mode = MODE_EXECUTE
+        self._session_mgr.state_machine.next_pending_mode = AgentMode.EXECUTE
 
     async def _cmd_model(self, args: str) -> CommandResult:
         """``/model [slot]`` — show or switch the model slot.
@@ -434,7 +434,7 @@ class SlashCommandDispatcher:
         # -- workflow mode --
         sm = self._session_mgr.state_machine
         workflow = (
-            "PLAN" if sm.next_pending_mode == MODE_PLAN else "EXECUTE"
+            "PLAN" if sm.next_pending_mode == AgentMode.PLAN else "EXECUTE"
         )
 
         # -- gating --

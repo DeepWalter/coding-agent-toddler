@@ -37,7 +37,7 @@ from toddler.agent.stop_conditions import StopConditionChecker
 from toddler.agent.tool_manager import CallEffect, ToolDecision, ToolManager
 from toddler.config.models import TurnConfig
 from toddler.llm import Message, MessageBlock, TokenUsage
-from toddler.tools.base import MODE_EXECUTE, ToolCall, ToolResult
+from toddler.tools.base import AgentMode, ToolCall, ToolResult
 from toddler.tools.policy import Decision, PermissionMode
 from toddler.tools.prompts import (
     DEFAULT_SINGLE_CHOICES,
@@ -268,7 +268,7 @@ class AgentLoop:
             the request reminder (per request).  A direct caller without
             a session gets a fresh EXECUTE state.
         """
-        state = state or AgentLoopState(mode=MODE_EXECUTE)
+        state = state or AgentLoopState(mode=AgentMode.EXECUTE)
 
         # --- build/append to the message list via the context ---
         # The system prompt is static; the live mode and todo state reach

@@ -27,8 +27,7 @@ from toddler.session.storage import StorageManager
 from toddler.tools import create_default_registry
 from toddler.tools.base import (
     ALL_MODES,
-    MODE_EXECUTE,
-    MODE_PLAN,
+    AgentMode,
     BaseTool,
     ToolCall,
     ToolResult,
@@ -49,7 +48,7 @@ def _registry():
 
 
 def _state(
-    *, mode: str = MODE_EXECUTE,
+    *, mode: str = AgentMode.EXECUTE,
     open_todos: bool = False, entries: int = 0,
 ) -> AgentLoopState:
     todos = TodoState()
@@ -93,11 +92,11 @@ def test_the_static_prompt_lists_match_the_catalog():
     registry = _registry()
     execute_only = {
         tool.name for tool in registry.list_all()
-        if tool.available_modes == frozenset({MODE_EXECUTE})
+        if tool.available_modes == frozenset({AgentMode.EXECUTE})
     }
     plan_only = {
         tool.name for tool in registry.list_all()
-        if tool.available_modes == frozenset({MODE_PLAN})
+        if tool.available_modes == frozenset({AgentMode.PLAN})
     }
     assert execute_only == set(_EXECUTE_ONLY_TOOLS)
     assert plan_only == set(_PLAN_ONLY_TOOLS)
@@ -113,7 +112,7 @@ def test_the_static_prompt_lists_match_the_catalog():
 )
 def test_execute_allows_every_tool_except_propose_plan(name):
     reason = _policy(_registry()).unavailable_reason(
-        name, _state(mode=MODE_EXECUTE),
+        name, _state(mode=AgentMode.EXECUTE),
     )
     if name == PROPOSE_PLAN_NAME:
         assert reason is not None
@@ -127,7 +126,7 @@ def test_execute_allows_every_tool_except_propose_plan(name):
 )
 def test_plan_refuses_the_execute_only_tools(name):
     reason = _policy(_registry()).unavailable_reason(
-        name, _state(mode=MODE_PLAN),
+        name, _state(mode=AgentMode.PLAN),
     )
     if name in {ENTER_PLAN_MODE_NAME, TODO_TOOL_NAME}:
         assert reason is not None
@@ -183,7 +182,7 @@ def test_the_cap_is_checked_before_the_open_todos_rule():
 def test_the_mode_rule_is_checked_before_the_dynamic_rules():
     reason = _policy(_registry()).unavailable_reason(
         ENTER_PLAN_MODE_NAME,
-        _state(mode=MODE_PLAN, open_todos=True, entries=1),
+        _state(mode=AgentMode.PLAN, open_todos=True, entries=1),
     )
     assert reason is not None
     assert "not available in PLAN mode" in reason
@@ -208,7 +207,7 @@ def test_only_enter_plan_mode_is_capped():
     assert policy.unavailable_reason("read_file", capped) is None
     # propose_plan stays available in PLAN after a denial.
     plan_state = _state(
-        mode=MODE_PLAN, entries=MAX_PLAN_ENTRIES_PER_TURN,
+        mode=AgentMode.PLAN, entries=MAX_PLAN_ENTRIES_PER_TURN,
     )
     assert policy.unavailable_reason(PROPOSE_PLAN_NAME, plan_state) is None
 
@@ -222,7 +221,7 @@ class _RecordingTool(BaseTool):
     name = "recording"
     description = "Records whether it ran."
     parameters = {"type": "object", "properties": {}}
-    available_modes = frozenset({MODE_PLAN})
+    available_modes = frozenset({AgentMode.PLAN})
 
     def __init__(self) -> None:
         super().__init__()
@@ -246,7 +245,7 @@ async def test_the_manager_refuses_without_running_or_checkpointing():
     )
     result = await manager.execute(
         ToolCall(tool_id="c1", tool_name=tool.name, parameters={}),
-        state=_state(mode=MODE_EXECUTE),
+        state=_state(mode=AgentMode.EXECUTE),
         decision=ToolDecision(Permission.WRITE, Decision.ASK),
     )
 
@@ -266,7 +265,7 @@ async def test_the_manager_runs_an_available_call():
 
     result = await manager.execute(
         ToolCall(tool_id="c1", tool_name=tool.name, parameters={}),
-        state=_state(mode=MODE_PLAN),
+        state=_state(mode=AgentMode.PLAN),
         decision=ToolDecision(Permission.READ, Decision.ALLOW),
     )
 

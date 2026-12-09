@@ -3,18 +3,18 @@
 from __future__ import annotations
 
 from toddler.agent.loop_state import AgentLoopState
-from toddler.tools.base import MODE_EXECUTE, MODE_PLAN
+from toddler.tools.base import AgentMode
 from toddler.tools.todo import TodoItem, TodoState, TodoStatus
 
 
-def _state(*items: TodoItem, mode: str = MODE_EXECUTE) -> AgentLoopState:
+def _state(*items: TodoItem, mode: str = AgentMode.EXECUTE) -> AgentLoopState:
     todos = TodoState()
     todos.replace(items)
     return AgentLoopState(mode=mode, todos=todos)
 
 
 def test_a_default_state_is_execute_with_no_todos():
-    state = AgentLoopState(mode=MODE_EXECUTE)
+    state = AgentLoopState(mode=AgentMode.EXECUTE)
     assert state.is_plan is False
     assert state.has_open_todos is False
     assert state.plan_entries == 0
@@ -22,8 +22,8 @@ def test_a_default_state_is_execute_with_no_todos():
 
 
 def test_is_plan_reads_the_mode():
-    assert AgentLoopState(mode=MODE_PLAN).is_plan is True
-    assert AgentLoopState(mode=MODE_EXECUTE).is_plan is False
+    assert AgentLoopState(mode=AgentMode.PLAN).is_plan is True
+    assert AgentLoopState(mode=AgentMode.EXECUTE).is_plan is False
 
 
 def test_has_open_todos_is_true_for_pending_and_in_progress():
@@ -41,14 +41,14 @@ def test_has_open_todos_is_false_for_completed_and_empty():
 
 
 def test_plan_always_carries_the_plan_reminder():
-    reminder = _state(mode=MODE_PLAN).request_reminder()
+    reminder = _state(mode=AgentMode.PLAN).request_reminder()
     assert reminder is not None
     assert "Current mode: PLAN" in reminder
     assert "</system-reminder>" in reminder
 
 
 def test_plan_carries_the_reminder_even_with_completed_todos():
-    state = _state(TodoItem("a", TodoStatus.COMPLETED), mode=MODE_PLAN)
+    state = _state(TodoItem("a", TodoStatus.COMPLETED), mode=AgentMode.PLAN)
     reminder = state.request_reminder()
     assert reminder is not None
     assert "Current mode: PLAN" in reminder
@@ -74,7 +74,7 @@ def test_execute_produces_no_reminder_when_all_completed_or_empty():
 def test_the_reminder_reads_the_list_live():
     """The state holds the shared TodoState, so a todo_write is seen."""
     todos = TodoState()
-    state = AgentLoopState(mode=MODE_EXECUTE, todos=todos)
+    state = AgentLoopState(mode=AgentMode.EXECUTE, todos=todos)
     assert state.request_reminder() is None
     todos.replace((TodoItem("new", TodoStatus.IN_PROGRESS),))
     reminder = state.request_reminder()

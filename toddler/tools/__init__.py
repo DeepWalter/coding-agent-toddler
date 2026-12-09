@@ -8,7 +8,7 @@ the availability policy, never by adding or removing tools, so the
 serialized tool list stays stable for the provider's prefix cache.
 """
 
-from toddler.tools.base import BaseTool, ToolCall, ToolResult
+from toddler.tools.base import AgentMode, BaseTool, ToolCall, ToolResult
 from toddler.tools.executor import (
     CheckpointCallback,
     ToolExecutor,
@@ -52,6 +52,7 @@ from toddler.tools.todo import (
 
 __all__ = [
     # Base
+    "AgentMode",
     "BaseTool",
     "ToolCallPrompt",
     "ChoiceLevel",

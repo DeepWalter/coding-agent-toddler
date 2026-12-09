@@ -29,7 +29,7 @@ from toddler.config.settings import Settings
 from toddler.llm import LLMResponse, Message, MessageBlock, TokenUsage
 from toddler.session.models import MAX_TITLE_LENGTH
 from toddler.session.state_machine import SessionMode
-from toddler.tools.base import MODE_EXECUTE, MODE_PLAN
+from toddler.tools.base import AgentMode
 from toddler.tools.plan import Plan
 from toddler.web.app import create_app
 
@@ -1154,7 +1154,7 @@ class TestPlanFlow:
             assert info["session"]["mode_label"] == "PLAN"
             assert info["session"]["gating_editable"] is True
             mgr = client.app.state.web.session_mgr
-            assert mgr.state_machine.next_pending_mode == MODE_PLAN
+            assert mgr.state_machine.next_pending_mode == AgentMode.PLAN
 
     def test_denied_plan_resumes_on_the_next_turn(self, tmp_path):
         """A denied plan leaves the machine in PLAN, so a plain message
@@ -1231,7 +1231,7 @@ class TestPlanFlow:
             mgr = client.app.state.web.session_mgr
             assert mgr.permission_mode.value == "auto"
             assert (
-                mgr.state_machine.next_pending_mode == MODE_EXECUTE
+                mgr.state_machine.next_pending_mode == AgentMode.EXECUTE
             )
             # Leave-plan and the gating flip each broadcast; wait for the
             # frame that carries both.
@@ -1566,7 +1566,7 @@ class TestSessionManagement:
             assert replay["session"]["gating_editable"] is True
             mgr = client.app.state.web.session_mgr
             assert (
-                mgr.state_machine.next_pending_mode == MODE_EXECUTE
+                mgr.state_machine.next_pending_mode == AgentMode.EXECUTE
             )
 
     def test_switch_session_between_sessions_replays_history(self, tmp_path):
@@ -1641,7 +1641,7 @@ class TestSessionManagement:
             assert replay["session"]["gating_editable"] is True
             mgr = client.app.state.web.session_mgr
             assert (
-                mgr.state_machine.next_pending_mode == MODE_EXECUTE
+                mgr.state_machine.next_pending_mode == AgentMode.EXECUTE
             )
 
     def test_switch_session_unknown_session(self, tmp_path):
@@ -1913,7 +1913,7 @@ class TestSlashCommands:
             assert info is not None
             mgr = client.app.state.web.session_mgr
             assert (
-                mgr.state_machine.next_pending_mode == MODE_EXECUTE
+                mgr.state_machine.next_pending_mode == AgentMode.EXECUTE
             )
             assert mgr.permission_mode.value == "auto"
 
@@ -2150,7 +2150,7 @@ class TestSimpleCommands:
             assert ack == {"type": "ack", "cmd": "set_mode", "accepted": True}
             mgr = client.app.state.web.session_mgr
             assert mgr.permission_mode.value == "manual"
-            assert mgr.state_machine.next_pending_mode == MODE_PLAN
+            assert mgr.state_machine.next_pending_mode == AgentMode.PLAN
             info = ws.receive_json()
             assert info["type"] == "session_info"
             assert info["session"]["mode_label"] == "PLAN"
@@ -2177,7 +2177,7 @@ class TestSimpleCommands:
             mgr = client.app.state.web.session_mgr
             assert mgr.permission_mode.value == "manual"
             assert (
-                mgr.state_machine.next_pending_mode == MODE_EXECUTE
+                mgr.state_machine.next_pending_mode == AgentMode.EXECUTE
             )
 
     def test_set_mode_invalid(self, tmp_path):
@@ -2227,7 +2227,7 @@ class TestSimpleCommands:
             }
             mgr = client.app.state.web.session_mgr
             assert (
-                mgr.state_machine.next_pending_mode == MODE_EXECUTE
+                mgr.state_machine.next_pending_mode == AgentMode.EXECUTE
             )
             assert mgr.permission_mode.value == "manual"
 

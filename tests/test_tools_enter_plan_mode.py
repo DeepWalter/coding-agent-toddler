@@ -9,8 +9,7 @@ from toddler.tools import HIDDEN_TOOL_NAMES
 from toddler.tools.base import (
     CALL_DESCRIPTION_PARAM,
     CALL_DESCRIPTION_USAGE,
-    MODE_EXECUTE,
-    MODE_PLAN,
+    AgentMode,
 )
 from toddler.tools.plan import ENTER_PLAN_MODE_NAME, EnterPlanModeTool
 from toddler.tools.policy import Permission
@@ -48,14 +47,14 @@ def test_the_tool_is_read_only_and_drawn():
     assert tool.require_description_parameter is False
     assert tool.permission is Permission.READ
     assert tool.visible is True
-    assert tool.available_modes == frozenset({MODE_EXECUTE})
+    assert tool.available_modes == frozenset({AgentMode.EXECUTE})
     assert ENTER_PLAN_MODE_NAME not in HIDDEN_TOOL_NAMES
     assert "Available in EXECUTE mode only" in tool.description
 
 
 @pytest.mark.asyncio
 async def test_execute_switches_the_turn_into_plan():
-    state = AgentLoopState(mode=MODE_EXECUTE)
+    state = AgentLoopState(mode=AgentMode.EXECUTE)
 
     result = await _tool().execute(loop_state=state)
 
@@ -64,7 +63,7 @@ async def test_execute_switches_the_turn_into_plan():
     assert "Plan mode is active" in result.output
     assert "Research" in result.output
     assert "propose_plan" in result.output
-    assert state.mode == MODE_PLAN
+    assert state.mode == AgentMode.PLAN
     assert state.plan_entries == 1
 
 

@@ -26,7 +26,7 @@ as defense in depth.
 from __future__ import annotations
 
 from toddler.agent.loop_state import AgentLoopState
-from toddler.tools.base import BaseTool
+from toddler.tools.base import AgentMode, BaseTool
 from toddler.tools.plan import ENTER_PLAN_MODE_NAME, PROPOSE_PLAN_NAME
 from toddler.tools.registry import ToolRegistry
 from toddler.tools.todo import TODO_TOOL_NAME
@@ -43,18 +43,18 @@ MAX_PLAN_ENTRIES_PER_TURN = 1
 
 
 #: Refusals that name the corrective action, keyed by (tool, mode).
-_MODE_REFUSALS: dict[tuple[str, str], str] = {
-    (PROPOSE_PLAN_NAME, "execute"): (
+_MODE_REFUSALS: dict[tuple[str, AgentMode], str] = {
+    (PROPOSE_PLAN_NAME, AgentMode.EXECUTE): (
         "propose_plan is not available in EXECUTE mode. It can only be "
         "called while researching in PLAN mode; continue the task or call "
         "enter_plan_mode first."
     ),
-    (TODO_TOOL_NAME, "plan"): (
+    (TODO_TOOL_NAME, AgentMode.PLAN): (
         "todo_write is not available in PLAN mode. Research with read/search "
         "tools and call propose_plan when ready; todo_write becomes "
         "available after the plan is approved."
     ),
-    (ENTER_PLAN_MODE_NAME, "plan"): (
+    (ENTER_PLAN_MODE_NAME, AgentMode.PLAN): (
         "enter_plan_mode is not available in PLAN mode. The turn is already "
         "planning: research with read/search tools and call propose_plan "
         "when ready."
@@ -114,7 +114,7 @@ class ToolAvailabilityPolicy:
         return None
 
     @staticmethod
-    def _mode_refusal(tool: BaseTool, mode: str) -> str:
+    def _mode_refusal(tool: BaseTool, mode: AgentMode) -> str:
         """The refusal text for a tool called in a mode it does not allow."""
         specific = _MODE_REFUSALS.get((tool.name, mode))
         if specific is not None:

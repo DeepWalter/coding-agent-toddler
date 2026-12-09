@@ -5,7 +5,7 @@ conversation; this object carries what changes while the loop runs.  The
 session creates it per turn, the control tools write it, and the loop
 reads it.
 
-``mode`` is always ``MODE_EXECUTE`` or ``MODE_PLAN``.  The session seeds
+``mode`` is always ``AgentMode.EXECUTE`` or ``AgentMode.PLAN``.  The session seeds
 it from ``SessionStateMachine.next_pending_mode`` at turn start; the
 machine's ``IDLE``/``RUNNING``/``FINISHED`` lifecycle never reaches a
 turn.
@@ -16,7 +16,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from toddler.context.reminders import plan_mode_reminder, todo_reminder
-from toddler.tools.base import MODE_PLAN
+from toddler.tools.base import AgentMode
 from toddler.tools.policy import PermissionManager, PermissionMode
 from toddler.tools.todo import TodoState, has_unfinished_todos
 
@@ -33,7 +33,7 @@ class AgentLoopState:
     same one ``/mode`` writes.
     """
 
-    mode: str
+    mode: AgentMode
     todos: TodoState = field(default_factory=TodoState)
     plan_entries: int = 0
     permission_manager: PermissionManager = field(
@@ -57,7 +57,7 @@ class AgentLoopState:
     @property
     def is_plan(self) -> bool:
         """Whether the turn is researching in PLAN."""
-        return self.mode == MODE_PLAN
+        return self.mode == AgentMode.PLAN
 
     def request_reminder(self) -> str | None:
         """The request-only tail reminder for the current state.
@@ -66,7 +66,7 @@ class AgentLoopState:
         it has unfinished items.  The context manager appends the text to
         a copy of the last message — it is never stored.
         """
-        if self.mode == MODE_PLAN:
+        if self.mode == AgentMode.PLAN:
             return plan_mode_reminder()
         items = self.todos.items
         return todo_reminder(items) if has_unfinished_todos(items) else None

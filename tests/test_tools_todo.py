@@ -16,7 +16,7 @@ from toddler.session.database import SQLiteDatabase
 from toddler.session.manager import SessionManager
 from toddler.session.storage import StorageManager
 from toddler.tools import HIDDEN_TOOL_NAMES
-from toddler.tools.base import MODE_EXECUTE
+from toddler.tools.base import AgentMode
 from toddler.tools.policy import Permission
 from toddler.tools.todo import (
     MAX_TODOS,
@@ -166,7 +166,7 @@ def test_tool_is_bookkeeping_only():
     tool = TodoWriteTool()
     assert tool.permission is Permission.READ
     assert tool.visible is False
-    assert tool.available_modes == frozenset({MODE_EXECUTE})
+    assert tool.available_modes == frozenset({AgentMode.EXECUTE})
     assert "Available in EXECUTE mode only" in tool.description
     assert "todo_write" in HIDDEN_TOOL_NAMES
 
@@ -182,7 +182,7 @@ def test_tool_schema_uses_the_status_vocabulary():
 
 
 def _turn_state() -> AgentLoopState:
-    return AgentLoopState(mode=MODE_EXECUTE)
+    return AgentLoopState(mode=AgentMode.EXECUTE)
 
 
 @pytest.mark.asyncio

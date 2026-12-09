@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
+from enum import StrEnum
 from pathlib import Path
 
 from toddler.tools.policy import (
@@ -25,14 +26,21 @@ from toddler.tools.prompts import (
 # Operating modes a tool can declare itself available in
 # ---------------------------------------------------------------------------
 
-#: The ordinary execution mode.
-MODE_EXECUTE = "execute"
 
-#: The research-only plan mode.
-MODE_PLAN = "plan"
+class AgentMode(StrEnum):
+    """The operating mode a tool call runs in.
+
+    ``EXECUTE`` is the ordinary execution mode; ``PLAN`` is the
+    research-only planning phase that ends in a ``propose_plan``
+    decision.
+    """
+
+    EXECUTE = "execute"
+    PLAN = "plan"
+
 
 #: Every mode — what a tool available throughout declares.
-ALL_MODES = frozenset({MODE_EXECUTE, MODE_PLAN})
+ALL_MODES = frozenset(AgentMode)
 
 # ---------------------------------------------------------------------------
 # Call description — a parameter tool schemas carry unless the tool opts out
@@ -219,7 +227,7 @@ class BaseTool(ABC):
     #: provider's prefix cache survives mode changes — and this
     #: declaration, read by the availability policy, is what refuses a
     #: call made in the wrong one.
-    available_modes: frozenset[str] = ALL_MODES
+    available_modes: frozenset[AgentMode] = ALL_MODES
 
     #: Whether the console draws a card for calls to this tool.  A tool
     #: whose effect already reaches the browser as a frame of its own —

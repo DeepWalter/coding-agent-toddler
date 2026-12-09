@@ -6,7 +6,7 @@ import pytest
 
 from toddler.agent.loop_state import AgentLoopState
 from toddler.tools import HIDDEN_TOOL_NAMES
-from toddler.tools.base import MODE_EXECUTE, MODE_PLAN
+from toddler.tools.base import AgentMode
 from toddler.tools.plan import (
     PROPOSE_PLAN_NAME,
     Plan,
@@ -109,14 +109,14 @@ def test_the_tool_is_interactive_and_drawn():
     tool = _tool()
     assert tool.permission is Permission.INTERACT
     assert tool.visible is True
-    assert tool.available_modes == frozenset({MODE_PLAN})
+    assert tool.available_modes == frozenset({AgentMode.PLAN})
     assert PROPOSE_PLAN_NAME not in HIDDEN_TOOL_NAMES
     assert "Available in PLAN mode only" in tool.description
 
 
 @pytest.mark.asyncio
 async def test_execute_returns_the_execution_contract_and_arms_execution():
-    state = AgentLoopState(mode=MODE_PLAN)
+    state = AgentLoopState(mode=AgentMode.PLAN)
 
     result = await _tool().execute(
         title="Fix auth", plan_markdown="# Plan\n\nDo it.",
@@ -127,12 +127,12 @@ async def test_execute_returns_the_execution_contract_and_arms_execution():
     assert "approved" in result.output
     assert "todo_write" in result.output
     assert "in order" in result.output
-    assert state.mode == MODE_EXECUTE
+    assert state.mode == AgentMode.EXECUTE
 
 
 @pytest.mark.asyncio
 async def test_a_malformed_plan_leaves_the_turn_in_plan():
-    state = AgentLoopState(mode=MODE_PLAN)
+    state = AgentLoopState(mode=AgentMode.PLAN)
 
     result = await _tool().execute(
         title="T", plan_markdown="", loop_state=state,
@@ -140,7 +140,7 @@ async def test_a_malformed_plan_leaves_the_turn_in_plan():
 
     assert not result.success
     assert "plan_markdown" in result.error
-    assert state.mode == MODE_PLAN
+    assert state.mode == AgentMode.PLAN
 
 
 @pytest.mark.asyncio

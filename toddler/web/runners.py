@@ -36,7 +36,7 @@ from toddler.agent.events import (
 from toddler.config.models import context_length_for
 from toddler.session import SessionManager
 from toddler.session.state_machine import SessionStateMachine
-from toddler.tools.base import MODE_PLAN
+from toddler.tools.base import AgentMode
 from toddler.web.events import serialize_event
 
 __all__ = [
@@ -89,7 +89,7 @@ def session_payload(
         "mode_label": mgr.mode_label,
         "permission_mode": mgr.permission_mode.value,
         "gating_editable": not (
-            sm.next_pending_mode == MODE_PLAN and busy
+            sm.next_pending_mode == AgentMode.PLAN and busy
         ),
         "context_usage_pct": mgr.context_usage_pct,
         "model": mgr.model,
@@ -382,7 +382,7 @@ class TurnRunner:
             # editable again — picking manual/auto is the way out.
             if (
                 self._session_mgr.state_machine.next_pending_mode
-                == MODE_PLAN
+                == AgentMode.PLAN
             ):
                 self.broadcast(session_info_frame(
                     self._session_mgr, self._cwd,

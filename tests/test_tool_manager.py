@@ -12,8 +12,7 @@ from toddler.agent.tool_manager import (
 )
 from toddler.tools import create_default_registry
 from toddler.tools.base import (
-    MODE_EXECUTE,
-    MODE_PLAN,
+    AgentMode,
     BaseTool,
     ToolCall,
     ToolResult,
@@ -87,10 +86,10 @@ class _RestrictedTool(_EchoTool):
 
 class _PlanOnlyTool(_EchoTool):
     name = "plan_only"
-    available_modes = frozenset({MODE_PLAN})
+    available_modes = frozenset({AgentMode.PLAN})
 
 
-def _state(*, mode: str = MODE_EXECUTE) -> AgentLoopState:
+def _state(*, mode: str = AgentMode.EXECUTE) -> AgentLoopState:
     return AgentLoopState(mode=mode)
 
 
@@ -192,7 +191,7 @@ def test_a_write_asks_under_manual_gating():
 
 def test_a_write_is_allowed_under_auto_gating():
     state = AgentLoopState(
-        mode=MODE_EXECUTE,
+        mode=AgentMode.EXECUTE,
         permission_manager=PermissionManager(PermissionMode.AUTO),
     )
     decision = ToolManager(_registry(_WriteTool())).decision_for(
@@ -324,7 +323,7 @@ async def test_an_unavailable_call_does_not_run_or_checkpoint():
     )
     result = await manager.execute(
         _call("plan_only"),
-        state=_state(mode=MODE_EXECUTE),
+        state=_state(mode=AgentMode.EXECUTE),
         decision=ToolDecision(Permission.WRITE, Decision.ASK),
     )
 

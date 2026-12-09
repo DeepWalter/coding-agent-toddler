@@ -25,7 +25,7 @@ import logging
 from collections.abc import Callable
 from enum import Enum
 
-from toddler.tools.base import MODE_EXECUTE, MODE_PLAN
+from toddler.tools.base import AgentMode
 
 __all__ = [
     "SessionMode",
@@ -75,7 +75,7 @@ class SessionStateMachine:
 
         sm = SessionStateMachine()
 
-        sm.next_pending_mode = MODE_PLAN   # /plan, before the turn
+        sm.next_pending_mode = AgentMode.PLAN   # /plan, before the turn
         sm.begin_turn()                    # IDLE -> RUNNING
         ...
         sm.mark_finished()                 # RUNNING -> FINISHED
@@ -101,7 +101,7 @@ class SessionStateMachine:
     ) -> None:
         self._mode = initial_mode
         self._previous_mode: SessionMode | None = None
-        self._next_pending_mode: str = MODE_EXECUTE
+        self._next_pending_mode: AgentMode = AgentMode.EXECUTE
         # Observers notified after every successful transition.  The web
         # server subscribes to push ``mode_label`` / ``permission_mode`` /
         # ``gating_editable`` to the frontend whenever the lifecycle moves.
@@ -149,7 +149,7 @@ class SessionStateMachine:
         return self._previous_mode
 
     @property
-    def next_pending_mode(self) -> str:
+    def next_pending_mode(self) -> AgentMode:
         """The plan/execute mode the next turn starts in.
 
         Between turns this is the cross-turn plan intent: an unapproved
@@ -160,11 +160,11 @@ class SessionStateMachine:
         return self._next_pending_mode
 
     @next_pending_mode.setter
-    def next_pending_mode(self, mode: str) -> None:
-        if mode not in (MODE_EXECUTE, MODE_PLAN):
+    def next_pending_mode(self, mode: AgentMode) -> None:
+        if mode not in (AgentMode.EXECUTE, AgentMode.PLAN):
             raise ValueError(
-                f"next_pending_mode must be '{MODE_EXECUTE}' or "
-                f"'{MODE_PLAN}', got {mode!r}."
+                f"next_pending_mode must be '{AgentMode.EXECUTE}' or "
+                f"'{AgentMode.PLAN}', got {mode!r}."
             )
         self._next_pending_mode = mode
 
@@ -209,7 +209,7 @@ class SessionStateMachine:
             The new current mode (:attr:`SessionMode.RUNNING`).
         """
         if force_plan:
-            self.next_pending_mode = MODE_PLAN
+            self.next_pending_mode = AgentMode.PLAN
 
         # FINISHED (a normal end) and RUNNING (an interrupted end)
         # leftovers normalize through IDLE before the new turn.
