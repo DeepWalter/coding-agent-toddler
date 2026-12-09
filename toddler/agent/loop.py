@@ -822,10 +822,13 @@ class AgentLoop:
         resumed and be waiting here by then — so taking the channel off
         the loop first would drop exactly those answers.
 
-        "Approve and run automatic" is applied here, after the call
-        succeeds: the loop is the only layer that sees which row was
-        chosen.  The call runs under the old mode; the switch applies to
-        the calls after it.
+        "Approve and run automatic" is resolved here — the loop is the
+        only layer that sees which row was chosen — and injected into the
+        granted call as its private ``permission_mode`` argument.  The
+        tool applies the switch inside ``execute``, together with its own
+        state effects, so one logical change produces one notification.
+        Whether it applies before or after its work is the tool's call:
+        ``propose_plan`` validates first and applies on success.
         """
         if decision.decision is not Decision.ASK:
             return await self._tools.execute_gated(
@@ -861,7 +864,14 @@ class AgentLoop:
             if self._pending is pending:
                 self._pending = None
 
-        result, effect = await self._tools.execute_gated(
+        chosen = pending.chosen_row
+        granted_permission = (
+            PermissionMode.AUTO
+            if chosen is not None
+            and chosen.level is ChoiceLevel.APPROVE_AUTO
+            else None
+        )
+        return await self._tools.execute_gated(
             call,
             state=self._state,
             decision=decision,
@@ -869,12 +879,5 @@ class AgentLoop:
             answers=pending.answers,
             questions=pending.questions,
             declined=pending.declined,
+            permission_mode=granted_permission,
         )
-        chosen = pending.chosen_row
-        if (
-            result.success
-            and chosen is not None
-            and chosen.level is ChoiceLevel.APPROVE_AUTO
-        ):
-            self._state.permission_mode = PermissionMode.AUTO
-        return result, effect

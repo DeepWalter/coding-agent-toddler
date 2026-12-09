@@ -23,6 +23,7 @@ from toddler.tools.policy import (
     Decision,
     Permission,
     PermissionManager,
+    PermissionMode,
     blocked_message,
 )
 from toddler.tools.prompts import (
@@ -238,6 +239,7 @@ class ToolManager:
         answers: list[PromptAnswer] | None = None,
         questions: tuple[Question, ...] | None = None,
         declined: bool = False,
+        permission_mode: PermissionMode | None = None,
     ) -> tuple[ToolResult, CallEffect]:
         """Produce *call*'s result and what it means for the turn.
 
@@ -253,6 +255,12 @@ class ToolManager:
           (injecting the ask-user payload), ``FEEDBACK`` refuses it with
           the user's words, ``DENIED`` refuses it, and *declined* — a
           cancelled pause — ends the turn.
+
+        *permission_mode* is the loop's resolution of an ``APPROVE_AUTO``
+        row: for a granted single gate it joins the private injected
+        arguments, and the tool applies it inside ``execute``.  ``None``
+        means the gate did not change gating; the keyword is then never
+        injected.
 
         The caller keeps the pause channel and the events; this method
         only reads the answer that settled them.
@@ -292,16 +300,17 @@ class ToolManager:
             return _declined_result(call, questions), CallEffect.CANCELLED
 
         if verdict is AnswerVerdict.GRANTED:
-            extra_params = (
-                {"answers": answers, "parsed_questions": questions}
-                if questions is not None
-                else None
-            )
+            extra_params: dict[str, Any] = {}
+            if questions is not None:
+                extra_params["answers"] = answers
+                extra_params["parsed_questions"] = questions
+            if permission_mode is not None:
+                extra_params["permission_mode"] = permission_mode
             return await self.execute(
                 call,
                 state=state,
                 decision=decision,
-                extra_params=extra_params,
+                extra_params=extra_params or None,
             ), CallEffect.CONTINUE
 
         # A granted answer ran above and an invalid one never settles,

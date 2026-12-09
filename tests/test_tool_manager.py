@@ -458,6 +458,43 @@ async def test_a_granted_question_pause_runs_with_the_payload():
 
 
 @pytest.mark.asyncio
+async def test_a_granted_auto_row_injects_the_permission_mode():
+    tool = _EchoTool()
+    manager = ToolManager(_registry(tool))
+
+    result, effect = await manager.execute_gated(
+        _call("echo"),
+        state=_state(),
+        decision=ToolDecision(Permission.WRITE, Decision.ASK),
+        verdict=AnswerVerdict.GRANTED,
+        answers=[PromptAnswer(choice=1)],
+        permission_mode=PermissionMode.AUTO,
+    )
+
+    assert result.success
+    assert effect is CallEffect.CONTINUE
+    assert tool.seen["permission_mode"] is PermissionMode.AUTO
+
+
+@pytest.mark.asyncio
+async def test_no_permission_mode_is_injected_without_the_auto_row():
+    tool = _EchoTool()
+    manager = ToolManager(_registry(tool))
+
+    result, effect = await manager.execute_gated(
+        _call("echo"),
+        state=_state(),
+        decision=ToolDecision(Permission.WRITE, Decision.ASK),
+        verdict=AnswerVerdict.GRANTED,
+        answers=[PromptAnswer(choice=0)],
+    )
+
+    assert result.success
+    assert effect is CallEffect.CONTINUE
+    assert "permission_mode" not in tool.seen
+
+
+@pytest.mark.asyncio
 async def test_feedback_refuses_with_the_users_words_and_continues():
     tool = _EchoTool()
     manager = ToolManager(_registry(tool))

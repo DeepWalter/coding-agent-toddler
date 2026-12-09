@@ -18,7 +18,7 @@ from toddler.tools.base import (
     ToolResult,
     _no_turn_state,
 )
-from toddler.tools.policy import Permission
+from toddler.tools.policy import Permission, PermissionMode
 from toddler.tools.prompts import (
     ChoiceLevel,
     ChoiceType,
@@ -205,6 +205,10 @@ class ProposePlanTool(BaseTool):
     #: The proposal belongs to the research phase.
     available_modes = frozenset({AgentMode.PLAN})
 
+    #: Its gate offers the run-automatic row, so a granted call may carry
+    #: the injected gating mode; this tool applies it in ``execute``.
+    handles_permission_choice = True
+
     @property
     def permission(self) -> Permission:
         """Input, not risk: the pause is the user's plan decision."""
@@ -229,9 +233,9 @@ class ProposePlanTool(BaseTool):
     def _prompt_choices(self, **kwargs) -> PromptChoices:  # noqa: ARG002
         """The plan gate's rows, including the run-automatic approval.
 
-        ``APPROVE_AUTO`` only marks the row; the loop applies the gating
-        change after this call succeeds, so the tool never imports
-        ``PermissionMode``.
+        ``APPROVE_AUTO`` only marks the row: the loop resolves it into a
+        :class:`PermissionMode` and injects that into this call, and
+        :meth:`execute` applies it together with the mode flip.
         """
         return PromptChoices(
             type=ChoiceType.SINGLE,
@@ -252,13 +256,18 @@ class ProposePlanTool(BaseTool):
     async def execute(
         self, title: object, plan_markdown: object, *,
         agent_state: AgentState | None = None,
+        permission_mode: PermissionMode | None = None,
     ) -> ToolResult:
         """Return the approval ack after the user granted the call.
 
         The plan body stays in the assistant's own call; the ack carries
-        the execution contract and the todo_list instruction.  The mode
-        flips only after validation succeeds, so a malformed plan leaves
-        the turn in PLAN.
+        the execution contract and the todo_list instruction.
+
+        The state changes only after validation succeeds, so a malformed
+        plan leaves the turn in PLAN and gating untouched.  The mode flip
+        to EXECUTE and the granted gating mode (``AUTO`` from the
+        run-automatic row, else ``None``) are applied in one update —
+        one logical change, one notification.
         """
         if agent_state is None:
             return _no_turn_state(self.name)
@@ -276,7 +285,10 @@ class ProposePlanTool(BaseTool):
                     "Send the complete corrected plan."
                 ),
             )
-        agent_state.mode = AgentMode.EXECUTE
+        agent_state.update(
+            mode=AgentMode.EXECUTE,
+            permission_mode=permission_mode,
+        )
         return ToolResult(
             tool_name=self.name,
             success=True,

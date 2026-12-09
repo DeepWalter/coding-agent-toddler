@@ -13,7 +13,7 @@ from toddler.tools.plan import (
     PlanValidationError,
     ProposePlanTool,
 )
-from toddler.tools.policy import Permission
+from toddler.tools.policy import Permission, PermissionMode
 from toddler.tools.prompts import ChoiceLevel, ChoiceType
 
 
@@ -82,7 +82,8 @@ def test_the_prompt_carries_the_plan_as_markdown():
     assert prompt.content_format == "markdown"
     assert prompt.description == "Fix auth"
     # The plan offers the ordinary decision plus the run-automatic
-    # approval; the loop applies the gating change after success.
+    # approval; the loop resolves the row into the gating mode it
+    # injects, and the tool applies it in execute.
     assert prompt.choices.type is ChoiceType.SINGLE
     assert [row.level for row in prompt.choices.data] == [
         ChoiceLevel.APPROVE,
@@ -110,6 +111,7 @@ def test_the_tool_is_interactive_and_drawn():
     assert tool.permission is Permission.INTERACT
     assert tool.visible is True
     assert tool.available_modes == frozenset({AgentMode.PLAN})
+    assert tool.handles_permission_choice is True
     assert PROPOSE_PLAN_NAME not in HIDDEN_TOOL_NAMES
     assert "Available in PLAN mode only" in tool.description
 
@@ -131,16 +133,53 @@ async def test_execute_returns_the_execution_contract_and_arms_execution():
 
 
 @pytest.mark.asyncio
+async def test_a_granted_permission_mode_changes_both_fields_once():
+    state = AgentState(mode=AgentMode.PLAN)
+    seen: list[AgentState] = []
+    state.add_observer(seen.append)
+
+    result = await _tool().execute(
+        title="T", plan_markdown="# Plan",
+        agent_state=state,
+        permission_mode=PermissionMode.AUTO,
+    )
+
+    assert result.success
+    assert state.mode is AgentMode.EXECUTE
+    assert state.permission_mode is PermissionMode.AUTO
+    # One logical change, one notification.
+    assert seen == [state]
+
+
+@pytest.mark.asyncio
+async def test_no_permission_mode_leaves_gating_alone():
+    state = AgentState(
+        mode=AgentMode.PLAN,
+        permission_mode=PermissionMode.AUTO,
+    )
+
+    result = await _tool().execute(
+        title="T", plan_markdown="# Plan", agent_state=state,
+    )
+
+    assert result.success
+    assert state.mode is AgentMode.EXECUTE
+    assert state.permission_mode is PermissionMode.AUTO
+
+
+@pytest.mark.asyncio
 async def test_a_malformed_plan_leaves_the_turn_in_plan():
     state = AgentState(mode=AgentMode.PLAN)
 
     result = await _tool().execute(
         title="T", plan_markdown="", agent_state=state,
+        permission_mode=PermissionMode.AUTO,
     )
 
     assert not result.success
     assert "plan_markdown" in result.error
-    assert state.mode == AgentMode.PLAN
+    assert state.mode is AgentMode.PLAN
+    assert state.permission_mode is PermissionMode.MANUAL
 
 
 @pytest.mark.asyncio

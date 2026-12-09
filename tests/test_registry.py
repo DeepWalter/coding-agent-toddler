@@ -12,6 +12,12 @@ import pytest
 from toddler.tools import HIDDEN_TOOL_NAMES, create_default_registry
 from toddler.tools.base import BaseTool, ToolResult
 from toddler.tools.plan import ProposePlanTool
+from toddler.tools.prompts import (
+    ChoiceLevel,
+    ChoiceType,
+    PromptChoice,
+    QuestionValidationError,
+)
 from toddler.tools.registry import TOOL_CATALOG, ToolRegistry
 from toddler.tools.todo import TodoWriteTool
 
@@ -270,6 +276,37 @@ def test_every_catalog_tool_accepts_the_agent_state_keyword():
         agent_state = parameters["agent_state"]
         assert agent_state.kind is inspect.Parameter.KEYWORD_ONLY, tool.name
         assert agent_state.default is None, tool.name
+
+
+def test_the_permission_choice_contract_matches_the_gate_rows():
+    """A tool offering the run-automatic row declares the contract and
+    accepts the mode keyword the loop injects; no other tool does."""
+    for tool in TOOL_CATALOG.list_all():
+        try:
+            choices = tool._prompt_choices()
+        except QuestionValidationError:
+            # An ask-user tool's promise needs its call's questions; it
+            # never offers approval rows.
+            choices = None
+        offers_auto = (
+            choices is not None
+            and choices.type is ChoiceType.SINGLE
+            and any(
+                isinstance(row, PromptChoice)
+                and row.level is ChoiceLevel.APPROVE_AUTO
+                for row in choices.data
+            )
+        )
+        parameters = inspect.signature(tool.execute).parameters
+        if offers_auto:
+            assert tool.handles_permission_choice is True, tool.name
+            assert "permission_mode" in parameters, tool.name
+            param = parameters["permission_mode"]
+            assert param.kind is inspect.Parameter.KEYWORD_ONLY, tool.name
+            assert param.default is None, tool.name
+        else:
+            assert tool.handles_permission_choice is False, tool.name
+            assert "permission_mode" not in parameters, tool.name
 
 
 def test_importing_the_tools_does_not_import_the_agent_package():

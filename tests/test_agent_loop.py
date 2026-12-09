@@ -843,10 +843,19 @@ class TestPermissionMode:
 
 
 class AutoApproveGateTool(WriteTool):
-    """A WRITE gate offering the run-automatic approval."""
+    """A WRITE gate offering the run-automatic approval.
+
+    Applies the injected gating mode itself — the contract for a tool
+    declaring ``handles_permission_choice``.
+    """
 
     name = "auto_gate"
     should_fail = False
+    handles_permission_choice = True
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.seen_permission_mode: PermissionMode | None = None
 
     def _prompt_choices(self, **kwargs) -> PromptChoices:  # noqa: ARG002
         return PromptChoices(
@@ -862,16 +871,20 @@ class AutoApproveGateTool(WriteTool):
         )
 
     async def execute(self, **kwargs) -> ToolResult:
+        self.seen_permission_mode = kwargs.get("permission_mode")
         if self.should_fail:
             return ToolResult(
                 tool_name=self.name, success=False, output="",
                 error="Simulated failure",
             )
+        state = kwargs.get("agent_state")
+        if state is not None and self.seen_permission_mode is not None:
+            state.update(permission_mode=self.seen_permission_mode)
         return await super().execute(**kwargs)
 
 
 class TestApproveAndRunAutomatic:
-    """The gate-wide AUTO choice is applied by the loop after success."""
+    """The AUTO row is resolved by the loop and applied by the tool."""
 
     @staticmethod
     def _loop(tool, responses, settings, conv_ctx) -> AgentLoop:
@@ -917,10 +930,30 @@ class TestApproveAndRunAutomatic:
 
         events = await self._run(loop)
 
+        assert tool.seen_permission_mode is PermissionMode.AUTO
         assert loop.permission_mode is PermissionMode.AUTO
         ends = [e for e in events if isinstance(e, ToolCallEnd)]
         assert len(ends) == 1
         assert ends[0].result.success
+
+    async def test_a_plain_approve_injects_no_permission_mode(
+        self, settings, conv_ctx,
+    ):
+        tool = AutoApproveGateTool()
+        loop = self._loop(tool, self._responses(), settings, conv_ctx)
+
+        events = []
+        async for event in loop.run("Write", config=TEST_TURN_CONFIG):
+            events.append(event)
+            if isinstance(event, AgentPaused):
+                assert loop.answer_tool_call(
+                    event.tool_id, [PromptAnswer(choice=0)],
+                ) is True
+
+        assert tool.seen_permission_mode is None
+        assert loop.permission_mode is PermissionMode.MANUAL
+        ends = [e for e in events if isinstance(e, ToolCallEnd)]
+        assert len(ends) == 1 and ends[0].result.success
 
     async def test_a_failed_call_leaves_gating_alone(
         self, settings, conv_ctx,
@@ -931,6 +964,9 @@ class TestApproveAndRunAutomatic:
 
         events = await self._run(loop)
 
+        # The loop resolved the row and injected the mode; the tool
+        # applies it only on success, so the failure leaves state alone.
+        assert tool.seen_permission_mode is PermissionMode.AUTO
         assert loop.permission_mode is PermissionMode.MANUAL
         ends = [e for e in events if isinstance(e, ToolCallEnd)]
         assert len(ends) == 1
