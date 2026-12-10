@@ -276,7 +276,7 @@ class BaseTool(ABC):
         Every concrete tool also accepts a keyword-only
         ``agent_state: AgentState | None = None`` — the agent's live
         state, injected by
-        :meth:`~toddler.agent.tool_manager.ToolManager.execute`.  A tool
+        :meth:`~toddler.tools.manager.ToolManager.execute`.  A tool
         acts on external state (files, shell) or internal state (the
         agent) or both; the parameter makes that one contract.  Only
         the control tools (``enter_plan_mode``, ``propose_plan``,

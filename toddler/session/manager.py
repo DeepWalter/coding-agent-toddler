@@ -21,7 +21,6 @@ from toddler.agent.events import (
 )
 from toddler.agent.loop import AgentLoop
 from toddler.agent.state import AgentState
-from toddler.agent.tool_manager import ToolManager
 from toddler.checkpoint import create_checkpoint_callback
 from toddler.checkpoint.manager import CheckpointManager
 from toddler.checkpoint.models import (
@@ -43,6 +42,7 @@ from toddler.session.state_machine import SessionStateMachine
 from toddler.session.storage import StorageManager
 from toddler.tools import create_default_registry
 from toddler.tools.base import AgentMode, ToolResult
+from toddler.tools.manager import ToolManager
 from toddler.tools.policy import FileScopePolicy, PermissionMode
 from toddler.tools.todo import TodoItem, has_unfinished_todos
 

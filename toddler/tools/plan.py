@@ -18,6 +18,7 @@ from toddler.tools.base import (
     ToolResult,
     _no_turn_state,
 )
+from toddler.tools.names import ENTER_PLAN_MODE_NAME, PROPOSE_PLAN_NAME
 from toddler.tools.policy import Permission, PermissionMode
 from toddler.tools.prompts import (
     ChoiceLevel,
@@ -37,13 +38,6 @@ __all__ = [
     "EnterPlanModeTool",
     "Plan", "PlanValidationError", "ProposePlanTool",
 ]
-
-#: Name of the plan-mode activation tool.
-ENTER_PLAN_MODE_NAME = "enter_plan_mode"
-
-#: Name of the plan-proposal tool.
-PROPOSE_PLAN_NAME = "propose_plan"
-
 
 class PlanValidationError(ValueError):
     """A model-authored plan that cannot be presented or executed.

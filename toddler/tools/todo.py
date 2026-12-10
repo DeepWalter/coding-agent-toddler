@@ -21,6 +21,7 @@ from toddler.tools.base import (
     ToolResult,
     _no_turn_state,
 )
+from toddler.tools.names import TODO_TOOL_NAME
 from toddler.tools.policy import Permission
 from toddler.tools.registry import TOOL_CATALOG
 
@@ -42,9 +43,6 @@ __all__ = [
 ]
 
 logger = logging.getLogger(__name__)
-
-#: The tool's name.
-TODO_TOOL_NAME = "todo_write"
 
 #: Most items one list may hold.  A longer list is a plan, not a status
 #: record, and stops fitting the progress panel.

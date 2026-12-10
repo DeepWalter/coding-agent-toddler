@@ -35,10 +35,10 @@ from toddler.agent.events import (
 from toddler.agent.handler import create_handler
 from toddler.agent.state import AgentState
 from toddler.agent.stop_conditions import StopConditionChecker
-from toddler.agent.tool_manager import CallEffect, ToolDecision, ToolManager
 from toddler.config.models import TurnConfig
 from toddler.llm import Message, MessageBlock, TokenUsage
 from toddler.tools.base import AgentMode, ToolCall, ToolResult
+from toddler.tools.manager import CallEffect, ToolDecision, ToolManager
 from toddler.tools.policy import Decision, PermissionMode
 from toddler.tools.prompts import (
     DEFAULT_SINGLE_CHOICES,

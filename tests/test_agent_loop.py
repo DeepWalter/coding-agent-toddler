@@ -27,11 +27,6 @@ from toddler.agent.events import (
 )
 from toddler.agent.handler import NonStreamHandler, StreamHandler
 from toddler.agent.loop import AgentLoop
-from toddler.agent.tool_manager import (
-    CallEffect,
-    ToolDecision,
-    ToolManager,
-)
 from toddler.config.settings import Settings
 from toddler.context.manager import ContextManager
 from toddler.llm import (
@@ -49,6 +44,11 @@ from toddler.tools.base import (
     ToolResult,
 )
 from toddler.tools.executor import CheckpointCallback, ToolExecutor
+from toddler.tools.manager import (
+    CallEffect,
+    ToolDecision,
+    ToolManager,
+)
 from toddler.tools.policy import (
     Decision,
     FileScopePolicy,

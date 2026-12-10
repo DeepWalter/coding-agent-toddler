@@ -5,17 +5,17 @@ from __future__ import annotations
 import pytest
 
 from toddler.agent.state import AgentState
-from toddler.agent.tool_manager import (
-    CallEffect,
-    ToolDecision,
-    ToolManager,
-)
 from toddler.tools import create_default_registry
 from toddler.tools.base import (
     AgentMode,
     BaseTool,
     ToolCall,
     ToolResult,
+)
+from toddler.tools.manager import (
+    CallEffect,
+    ToolDecision,
+    ToolManager,
 )
 from toddler.tools.plan import PROPOSE_PLAN_NAME, PlanValidationError
 from toddler.tools.policy import (

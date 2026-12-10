@@ -251,8 +251,8 @@ class TestAgentLoopRecordUsageIntegration:
     async def test_record_usage_called_after_assistant_append(self):
         """After a successful LLM call, the context baseline is updated."""
         from toddler.agent.loop import AgentLoop
-        from toddler.agent.tool_manager import ToolManager
         from toddler.config.settings import Settings
+        from toddler.tools.manager import ToolManager
         from toddler.tools.registry import ToolRegistry
 
         # Mock LLM that returns a single text response.
@@ -294,9 +294,9 @@ class TestAgentLoopRecordUsageIntegration:
     async def test_record_usage_tracks_multiple_turns(self):
         """Each LLM response updates the baseline for incremental growth."""
         from toddler.agent.loop import AgentLoop
-        from toddler.agent.tool_manager import ToolManager
         from toddler.config.settings import Settings
         from toddler.tools.base import BaseTool, ToolResult
+        from toddler.tools.manager import ToolManager
         from toddler.tools.policy import Permission
         from toddler.tools.registry import ToolRegistry
 

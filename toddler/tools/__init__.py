@@ -1,4 +1,4 @@
-"""Tool system — base abstractions, registry, executor, and built-in tools.
+"""Tool system — base abstractions, registry, executor, manager, and tools.
 
 Importing the tool modules below is load-bearing: each tool class registers
 itself with ``@TOOL_CATALOG.register()`` at definition time, which is
@@ -15,6 +15,12 @@ from toddler.tools.executor import (
 )
 from toddler.tools.files import EditFile, ReadFile, WriteFile
 from toddler.tools.git import GitBranch, GitCommit, GitDiff, GitLog, GitStatus
+from toddler.tools.manager import (
+    CallEffect,
+    ToolAvailabilityPolicy,
+    ToolDecision,
+    ToolManager,
+)
 from toddler.tools.plan import (
     ENTER_PLAN_MODE_NAME,
     EnterPlanModeTool,
@@ -77,6 +83,11 @@ __all__ = [
     # Executor
     "ToolExecutor",
     "CheckpointCallback",
+    # Manager
+    "CallEffect",
+    "ToolAvailabilityPolicy",
+    "ToolDecision",
+    "ToolManager",
     # File tools
     "ReadFile",
     "WriteFile",

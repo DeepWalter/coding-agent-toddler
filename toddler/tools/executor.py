@@ -46,7 +46,7 @@ class ToolExecutor:
 
     It runs what the gate cleared and takes the checkpoint the caller's
     decision orders.  Availability and permission are the
-    :class:`~toddler.agent.tool_manager.ToolManager`'s job: the executor
+    :class:`~toddler.tools.manager.ToolManager`'s job: the executor
     reads no tier and checks no mode, so a direct caller gets exactly
     what it passes.
 

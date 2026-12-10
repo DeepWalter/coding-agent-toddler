@@ -13,11 +13,6 @@ import pytest
 from tests.mocks import text_response, tool_use_response
 from toddler.agent.events import AgentPaused
 from toddler.agent.state import AgentState
-from toddler.agent.tool_availability import (
-    MAX_PLAN_ENTRIES_PER_TURN,
-    ToolAvailabilityPolicy,
-)
-from toddler.agent.tool_manager import ToolDecision, ToolManager
 from toddler.config.settings import Settings
 from toddler.context.builder import _EXECUTE_ONLY_TOOLS, _PLAN_ONLY_TOOLS
 from toddler.llm.base import BaseLLMProvider
@@ -31,6 +26,12 @@ from toddler.tools.base import (
     BaseTool,
     ToolCall,
     ToolResult,
+)
+from toddler.tools.manager import (
+    MAX_PLAN_ENTRIES_PER_TURN,
+    ToolAvailabilityPolicy,
+    ToolDecision,
+    ToolManager,
 )
 from toddler.tools.plan import ENTER_PLAN_MODE_NAME, PROPOSE_PLAN_NAME
 from toddler.tools.policy import Decision, Permission
