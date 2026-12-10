@@ -13,7 +13,10 @@
 > `agent/tool_manager.py` and `agent/tool_availability.py` modules are
 > gone, and the tool names the policy keys on live in the
 > registration-free `tools/names.py` so importing the manager cannot
-> reorder the catalog.
+> reorder the catalog.  A cleanup also dropped the loop's
+> `permission_mode` constructor argument: every agent starts EXECUTE +
+> MANUAL, and a session seeds different gating through
+> `set_permission_mode` before subscribing its observer.
 
 ## Context
 
@@ -215,9 +218,8 @@ class AgentLoop:
         settings: Settings,
         *,
         context: ContextManager,
-        permission_mode: PermissionMode = PermissionMode.MANUAL,
     ) -> None:
-        self._state = AgentState(permission_mode=permission_mode)
+        self._state = AgentState()   # EXECUTE + MANUAL
 
     @property
     def state(self) -> AgentState: ...
@@ -304,9 +306,9 @@ self._tool_manager = ToolManager(...)          # owns PermissionManager()
 @property
 def agent(self) -> AgentLoop:
     if self._agent_impl is None:
-        self._agent_impl = AgentLoop(
-            ..., permission_mode=self._permission_seed,
-        )
+        self._agent_impl = AgentLoop(...)
+        # Seed before subscribing: creation is not a live change.
+        self._agent_impl.set_permission_mode(self._permission_seed)
         self._agent_impl.add_observer(self._on_agent_state_changed)
     return self._agent_impl
 
@@ -376,8 +378,10 @@ the seed, and `todos` is empty.
 
 ## 5. `AgentLoop` — long-lived state and turn preparation
 
-- Constructor: build `self._state = AgentState(permission_mode=...)`;
-  expose the properties and observer delegation above.
+- Constructor: build `self._state = AgentState()` (EXECUTE + MANUAL);
+  expose the properties and observer delegation above.  There is no
+  initial-mode parameter — gating is seeded through
+  `set_permission_mode`, before a session attaches its observer.
 - `run`: drop the `state` parameter and the default-state line; use
   `self._state` for availability, decisions, execution, and reminders.
 - Turn start (before the first request): reset todos and emit the empty
