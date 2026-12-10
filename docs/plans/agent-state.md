@@ -8,7 +8,12 @@
 > tool keyword is `agent_state` (renamed from `loop_state`), and
 > `process_turn(force_plan=True)` enters PLAN before `begin_turn()` so
 > the first state broadcast already reads PLAN instead of flashing the
-> old label first.
+> old label first.  A later move merged the availability policy into
+> `ToolManager` at `toddler/tools/manager.py`; the old
+> `agent/tool_manager.py` and `agent/tool_availability.py` modules are
+> gone, and the tool names the policy keys on live in the
+> registration-free `tools/names.py` so importing the manager cannot
+> reorder the catalog.
 
 ## Context
 
@@ -341,8 +346,7 @@ the seed, and `todos` is empty.
 
 - `git mv toddler/agent/loop_state.py toddler/agent/state.py`; rename
   the class and update every import (`agent/loop.py`,
-  `agent/tool_availability.py`, `agent/tool_manager.py`, tool modules
-  under `TYPE_CHECKING`, tests).
+  `tools/manager.py`, tool modules under `TYPE_CHECKING`, tests).
 - Replace the dataclass with a class holding `_mode` /
   `_permission_mode` plus properties, so every assignment notifies.
 - Implement `update()` as described; `_notify()` calls every observer.

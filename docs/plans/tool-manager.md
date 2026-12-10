@@ -1,5 +1,15 @@
 # ToolManager
 
+> **Revision — module moved into tools.**  The manager and the
+> availability policy now live together in `toddler/tools/manager.py`
+> (the separate `toddler/agent/tool_availability.py` module is gone).
+> The manager refers to `AgentState` only under `TYPE_CHECKING`, so
+> `toddler.tools` still imports no agent module at runtime — the
+> subprocess test pins it.  The tool names the availability rules key
+> on moved to the registration-free `toddler/tools/names.py`, which the
+> tool modules re-export; importing the manager therefore cannot
+> reorder the serialized tool list.
+
 > **Revision — agent-owned state.**  The manager now takes `AgentState`
 > (was `AgentLoopState`) and reads the live gating mode from it; the
 > permission policy is stateless (`decide(perm, scope, mode)`), so the
