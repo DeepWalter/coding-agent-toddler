@@ -347,6 +347,15 @@ def test_abandoning_a_pause_closes_the_channel():
     assert manager.answer_call("c1", [PromptAnswer(choice=0)]) is False
 
 
+def test_clearing_drops_a_leftover_pause():
+    manager = ToolManager(_registry(_WriteTool()))
+    manager.prepare_call(_call("write_stuff"), _state())
+
+    manager.clear_pause()
+
+    assert manager.answer_call("c1", [PromptAnswer(choice=0)]) is False
+
+
 @pytest.mark.asyncio
 async def test_a_direct_call_finishes_by_running():
     tool = _EchoTool()

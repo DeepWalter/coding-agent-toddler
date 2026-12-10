@@ -548,6 +548,17 @@ class ToolManager:
         if isinstance(prepared, PausedCall):
             self._release(prepared.pause)
 
+    def clear_pause(self) -> None:
+        """Drop an unspent pause left over from an earlier run.
+
+        A pause never survives a run: a new run starts with no call
+        waiting, so whatever is left belongs to a turn that ended —
+        cancelled or otherwise — without spending it.  The manager
+        outlives the loop it serves (a conversation switch builds a new
+        loop over the same manager), so the loop must say so.
+        """
+        self._pause = None
+
     def _release(self, pending: PendingApproval) -> None:
         """Retire *pending* if it is still the manager's open pause."""
         if self._pause is pending:

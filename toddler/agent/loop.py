@@ -247,6 +247,10 @@ class AgentLoop:
         unapproved plan stays open — and a run that starts in PLAN pins
         gating to MANUAL.
         """
+        # A pause never survives a run: whatever one is left belongs to
+        # a turn that ended without spending it.
+        self._tools.clear_pause()
+
         # --- reset the turn-scoped state ---
         if self._state.todos.items:
             self._state.todos.reset()

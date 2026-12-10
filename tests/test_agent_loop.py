@@ -1347,6 +1347,26 @@ class TestApprovalChannel:
         assert loop.answer_tool_call("", None) is False
         assert loop._tools._pause is None
 
+    async def test_a_leftover_pause_does_not_survive_a_new_run(self, loop):
+        """A pause from a run that ended unspent must not be answerable
+        once the next run starts."""
+        loop._tools.prepare_call(
+            ToolCall(
+                tool_id="old",
+                tool_name="write_stuff",
+                parameters={"content": "x"},
+            ),
+            loop.state,
+        )
+        assert loop._tools._pause is not None
+
+        await _collect_events(loop.run("Hi", config=TEST_TURN_CONFIG))
+
+        assert loop._tools._pause is None
+        assert loop.answer_tool_call(
+            "old", [PromptAnswer(choice=0)],
+        ) is False
+
 
 # ============================================================================
 # Tests: stop conditions
