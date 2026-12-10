@@ -124,8 +124,10 @@ class StopConditionChecker:
     def from_llm_stop_reason(stop_reason: str) -> StopReason | None:
         """Convert an LLM stop-reason string into a :class:`StopReason`.
 
-        Returns *None* when the LLM wants to continue (i.e. it emitted
-        tool calls that need executing).
+        Returns *None* exactly for ``"tool_use"`` — the LLM emitted tool
+        calls that need executing, so the loop continues.  Every other
+        reason, known or not, is a finish: ``end_turn`` normally, and an
+        ``error`` naming the reason for anything else.
         """
         if stop_reason == "end_turn":
             return StopReason(

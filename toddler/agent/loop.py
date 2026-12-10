@@ -441,91 +441,85 @@ class AgentLoop:
                 return
 
             # -- tool_use: execute and feed back ---
-            if stop_reason == "tool_use":
-                tool_calls = _extract_tool_calls(assistant_msg)
+            # ``sr`` is None here: ``from_llm_stop_reason`` answers None
+            # exactly for tool_use, and every other reason was a finish
+            # returned above.
+            tool_calls = _extract_tool_calls(assistant_msg)
 
-                if not tool_calls:
-                    logger.warning(
-                        "LLM returned stop_reason=tool_use but no tool "
-                        "calls found — stopping."
-                    )
-                    yield AgentFinished(
-                        reason="LLM indicated tool use but produced no "
-                        "tool calls.",
-                        usage=usage,
-                    )
-                    return
+            if not tool_calls:
+                logger.warning(
+                    "LLM returned stop_reason=tool_use but no tool "
+                    "calls found — stopping."
+                )
+                yield AgentFinished(
+                    reason="LLM indicated tool use but produced no "
+                    "tool calls.",
+                    usage=usage,
+                )
+                return
 
-                tool_result_blocks: list[MessageBlock] = []
-                batch = _BatchOutcome()
-                # aclosing so a turn cancelled while a question waits
-                # closes the inner generator now, running its finally and
-                # releasing the answer channel — rather than whenever the
-                # async-generator finalizer gets around to it.
-                try:
-                    async with aclosing(self._execute_tool_calls(
-                        tool_calls, tool_result_blocks, batch,
-                    )) as executions:
-                        async for event in executions:
-                            yield event
-                finally:
-                    # The results land even when the turn is cancelled
-                    # mid-batch: a call that already ran must not be
-                    # recorded as never having run, or the model may
-                    # repeat its effect next turn.  The calls that never
-                    # finished are answered by the session's cancel
-                    # repair.
-                    if tool_result_blocks:
-                        self._ctx.append(Message.tool(tool_result_blocks))
+            tool_result_blocks: list[MessageBlock] = []
+            batch = _BatchOutcome()
+            # aclosing so a turn cancelled while a question waits
+            # closes the inner generator now, running its finally and
+            # releasing the answer channel — rather than whenever the
+            # async-generator finalizer gets around to it.
+            try:
+                async with aclosing(self._execute_tool_calls(
+                    tool_calls, tool_result_blocks, batch,
+                )) as executions:
+                    async for event in executions:
+                        yield event
+            finally:
+                # The results land even when the turn is cancelled
+                # mid-batch: a call that already ran must not be
+                # recorded as never having run, or the model may
+                # repeat its effect next turn.  The calls that never
+                # finished are answered by the session's cancel
+                # repair.
+                if tool_result_blocks:
+                    self._ctx.append(Message.tool(tool_result_blocks))
 
-                # The user cancelled the pause: stop immediately.  The
-                # calls after the cancelled one never ran and were
-                # answered as such above.
-                if batch.cancelled:
-                    yield AgentCancelled(
-                        tool_id=batch.cancelled_tool_id,
-                        tool_name=batch.cancelled_tool_name,
-                        usage=usage,
-                    )
-                    return
+            # The user cancelled the pause: stop immediately.  The
+            # calls after the cancelled one never ran and were
+            # answered as such above.
+            if batch.cancelled:
+                yield AgentCancelled(
+                    tool_id=batch.cancelled_tool_id,
+                    tool_name=batch.cancelled_tool_name,
+                    usage=usage,
+                )
+                return
 
-                # Every call in the message was denied: the user refused
-                # the whole line of action, so the turn ends with the
-                # denial results waiting for the next user input.  In a
-                # plan turn that denial *is* the plan decision, so the
-                # finish says so.
-                if batch.all_denied:
-                    yield AgentFinished(
-                        reason=(
-                            "Plan rejected by user."
-                            if self._state.is_plan
-                            else "All tool calls were denied by the user."
-                        ),
-                        usage=usage,
-                        stopped=True,
-                    )
-                    return
+            # Every call in the message was denied: the user refused
+            # the whole line of action, so the turn ends with the
+            # denial results waiting for the next user input.  In a
+            # plan turn that denial *is* the plan decision, so the
+            # finish says so.
+            if batch.all_denied:
+                yield AgentFinished(
+                    reason=(
+                        "Plan rejected by user."
+                        if self._state.is_plan
+                        else "All tool calls were denied by the user."
+                    ),
+                    usage=usage,
+                    stopped=True,
+                )
+                return
 
-                if stop_checker.is_exhausted:
-                    extra = stop_checker.increment()
-                    yield AgentFinished(
-                        reason=(
-                            extra.message
-                            if extra
-                            else "Stop condition reached."
-                        ),
-                        usage=None,
-                    )
-                    return
+            if stop_checker.is_exhausted:
+                extra = stop_checker.increment()
+                yield AgentFinished(
+                    reason=(
+                        extra.message
+                        if extra
+                        else "Stop condition reached."
+                    ),
+                    usage=None,
+                )
+                return
 
-                continue
-
-            # -- unexpected stop reason ---
-            yield AgentFinished(
-                reason=f"Unexpected stop reason: {stop_reason}",
-                usage=usage,
-            )
-            return
 
     # ==================================================================
     # Confirmation API  (called by external code, e.g. the CLI layer)

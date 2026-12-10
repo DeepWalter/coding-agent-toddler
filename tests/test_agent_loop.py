@@ -1423,6 +1423,26 @@ class TestStopConditions:
         assert len(finishes) == 1
         assert "no tool calls" in finishes[0].reason.lower()
 
+    async def test_an_unknown_stop_reason_finishes_with_its_message(
+        self, registry, manager, settings, conv_ctx,
+    ):
+        """Every non-tool_use reason is classified above; there is no
+        separate unexpected-reason path left in the loop."""
+        llm = MockLLMProvider(
+            responses=[
+                _make_llm_response(text="Hmm", stop_reason="content_filter"),
+            ]
+        )
+        loop = AgentLoop(llm, manager, settings, context=conv_ctx)
+        events = await _collect_events(
+            loop.run("Do something", config=TEST_TURN_CONFIG),
+        )
+
+        finishes = [e for e in events if isinstance(e, AgentFinished)]
+        assert len(finishes) == 1
+        assert "content_filter" in finishes[0].reason
+        assert "unexpectedly" in finishes[0].reason
+
 
 # ============================================================================
 # Tests: conversation context
