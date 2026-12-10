@@ -716,8 +716,8 @@ class TestPermissionMode:
         loop = AgentLoop(
             llm, manager, settings,
             context=conv_ctx,
-            permission_mode=PermissionMode.AUTO,
         )
+        loop.set_permission_mode(PermissionMode.AUTO)
 
         gen = loop.run("Write this", config=TEST_TURN_CONFIG)
         events = []
@@ -755,8 +755,8 @@ class TestPermissionMode:
         loop = AgentLoop(
             llm, manager, settings,
             context=conv_ctx,
-            permission_mode=PermissionMode.AUTO,
         )
+        loop.set_permission_mode(PermissionMode.AUTO)
 
         gen = loop.run(
             "Delete everything", config=TEST_TURN_CONFIG,
@@ -1022,13 +1022,14 @@ class TestFileScopeGating:
             policy = FileScopePolicy(workspace, (".env",))
             registry = ToolRegistry()
             registry.register(PathTool(scope_policy=policy))
-            return AgentLoop(
+            loop = AgentLoop(
                 MockLLMProvider(responses=responses),
                 ToolManager(registry),
                 settings,
                 context=conv_ctx,
-                permission_mode=mode,
             )
+            loop.set_permission_mode(mode)
+            return loop
 
         return build
 
@@ -1987,8 +1988,8 @@ class TestUserQuestions:
         loop = AgentLoop(
             llm, question_manager, settings,
             context=conv_ctx,
-            permission_mode=PermissionMode.AUTO,
         )
+        loop.set_permission_mode(PermissionMode.AUTO)
 
         pauses = []
         ends = []

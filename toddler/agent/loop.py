@@ -202,10 +202,11 @@ class AgentLoop:
     context:
         :class:`ContextManager` that owns the message buffer, system prompt
         building, token tracking, compaction, and persistence coordination.
-    permission_mode:
-        The initial gating mode.  The state survives every turn, so this
-        is what a conversation starts with — a session switches it on
-        behalf of the user through :meth:`set_permission_mode`.
+
+    The loop starts in EXECUTE with gating at :attr:`PermissionMode.MANUAL`.
+    A caller that wants another starting mode — a session seeding a
+    switched conversation, an embedder — applies it through
+    :meth:`set_permission_mode` (or :meth:`set_mode`) after construction.
     """
 
     def __init__(
@@ -215,7 +216,6 @@ class AgentLoop:
         settings: Settings,
         *,
         context: ContextManager,
-        permission_mode: PermissionMode = PermissionMode.MANUAL,
     ) -> None:
         self._llm = llm_provider
         self._tools = tool_manager
@@ -229,7 +229,7 @@ class AgentLoop:
         # lifetime.  Tools write it; the loop reads it for availability
         # and the request reminder.  Mode and gating persist across runs;
         # todos and the plan-entry count are reset by every run.
-        self._state = AgentState(permission_mode=permission_mode)
+        self._state = AgentState()
 
         # Confirmation/answer gate — the live pause, if any.  See
         # _execute_with_gating for the protocol.  One call at a time; the

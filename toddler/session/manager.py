@@ -1098,8 +1098,10 @@ class SessionManager:
                 tool_manager=self._tool_manager,
                 settings=self._settings,
                 context=self._ctx,
-                permission_mode=self._permission_seed,
             )
+            # Seed the conversation's gating before subscribing: this is
+            # not a live state change, so it owes the UI no frame.
+            self._agent_impl.set_permission_mode(self._permission_seed)
             self._agent_impl.add_observer(self._on_agent_state_changed)
         return self._agent_impl
 
