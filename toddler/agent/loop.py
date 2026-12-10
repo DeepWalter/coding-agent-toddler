@@ -38,18 +38,9 @@ from toddler.agent.stop_conditions import StopConditionChecker
 from toddler.config.models import TurnConfig
 from toddler.llm import Message, MessageBlock, TokenUsage
 from toddler.tools.base import AgentMode, ToolCall, ToolResult
-from toddler.tools.manager import CallEffect, ToolDecision, ToolManager
-from toddler.tools.policy import Decision, PermissionMode
-from toddler.tools.prompts import (
-    DEFAULT_SINGLE_CHOICES,
-    AnswerVerdict,
-    ChoiceLevel,
-    ChoiceType,
-    PromptAnswer,
-    PromptChoice,
-    PromptChoices,
-    Question,
-)
+from toddler.tools.manager import CallEffect, PausedCall, ToolManager
+from toddler.tools.policy import PermissionMode
+from toddler.tools.prompts import PromptAnswer
 from toddler.tools.todo import TodoItem
 
 if TYPE_CHECKING:
@@ -86,74 +77,6 @@ def _extract_tool_calls(msg: Message) -> list[ToolCall]:
 # ---------------------------------------------------------------------------
 
 
-class _PendingApproval:
-    """The answer channel for one paused call.
-
-    Created when the pause is yielded and consumed by the call it paused,
-    so an answer cannot outlive the question: a call that finds no
-    channel here was never paused for, and says so rather than waiting on
-    a channel that is not its own — or, worse, reading one left answered
-    by the call before it.
-
-    A ``SINGLE`` pause waits for one answer and a ``QUESTION`` pause for
-    an answer per question.  The choices ride along so
-    :meth:`AgentLoop.answer_tool_call` can validate those answers against
-    the pause without trusting the caller, and the verdict that accepted
-    them is recorded with them, so the waiting call acts on the same
-    meaning instead of computing it again.  One-shot: once settled, a
-    later answer lands nowhere.
-    """
-
-    def __init__(
-        self,
-        tool_id: str = "",
-        choices: PromptChoices = DEFAULT_SINGLE_CHOICES,
-    ) -> None:
-        self.tool_id = tool_id
-        self.choices = choices
-        self.event = asyncio.Event()
-        self.answers: list[PromptAnswer] | None = None
-        self.meaning: AnswerVerdict | None = None
-        self.declined = False
-
-    @property
-    def questions(self) -> tuple[Question, ...] | None:
-        """The questions, when this is a question pause; else ``None``."""
-        if self.choices.type is ChoiceType.QUESTION:
-            return self.choices.data  # type: ignore[return-value]
-        return None
-
-    @property
-    def chosen_row(self) -> PromptChoice | None:
-        """The row the answer selected, for a single-choice pause."""
-        if self.choices.type is not ChoiceType.SINGLE or not self.answers:
-            return None
-        rows = self.choices.data
-        index = self.answers[0].choice
-        if 0 <= index < len(rows):
-            return rows[index]  # type: ignore[return-value]
-        return None
-
-    @property
-    def settled(self) -> bool:
-        """Whether answers or a decline are recorded."""
-        return self.declined or self.answers is not None
-
-    def settle(
-        self,
-        *,
-        declined: bool = False,
-        answers: list[PromptAnswer] | None = None,
-        meaning: AnswerVerdict | None = None,
-    ) -> None:
-        """Record the outcome — answers and their verdict, or a decline —
-        and release the call it is holding."""
-        self.declined = declined
-        self.answers = list(answers) if answers is not None else None
-        self.meaning = meaning
-        self.event.set()
-
-
 @dataclass
 class _BatchOutcome:
     """What one assistant message's tool calls mean for the turn.
@@ -184,11 +107,12 @@ class AgentLoop:
     Runs as an async generator yielding :class:`AgentEvent` objects.  The
     CLI layer (Phase 5) iterates over these to drive the display.
 
-    The loop owns the turn and the pause: permission gating is done
-    *inline* in the loop body so that :class:`AgentPaused` events can be
-    yielded naturally — this gate is the only one a call passes.
-    :class:`ToolManager` decides what a call means and executes it,
-    checkpointing what the decision says mutates.
+    The loop owns the turn and its event stream: the tool manager
+    prepares each call, owns the pause channel, and produces the call's
+    outcome; the loop yields :class:`AgentPaused` between the two phases
+    so a front-end can answer the pause naturally — this gate is the
+    only one a call passes.  The manager checkpoints what the decision
+    says mutates.
 
     Parameters
     ----------
@@ -230,11 +154,6 @@ class AgentLoop:
         # and the request reminder.  Mode and gating persist across runs;
         # todos and the plan-entry count are reset by every run.
         self._state = AgentState()
-
-        # Confirmation/answer gate — the live pause, if any.  See
-        # _execute_with_gating for the protocol.  One call at a time; the
-        # loop executes tool calls sequentially.
-        self._pending: _PendingApproval | None = None
 
     # ==================================================================
     # Public API
@@ -547,22 +466,11 @@ class AgentLoop:
         may retry with a corrected payload.  The verdict that accepted
         the answers is recorded with them, so the paused call acts on it
         without classifying them a second time.
+
+        The pause lives in the tool manager, which owns the validation;
+        this method keeps the loop's public answering surface.
         """
-        pending = self._pending
-        if pending is None:
-            return False
-        if tool_id and pending.tool_id and pending.tool_id != tool_id:
-            return False
-        if pending.settled:
-            return False
-        if answers is None:
-            pending.settle(declined=True)
-            return True
-        meaning = pending.choices.verdict(answers)
-        if meaning is AnswerVerdict.INVALID:
-            return False
-        pending.settle(answers=answers, meaning=meaning)
-        return True
+        return self._tools.answer_call(tool_id, answers)
 
     # ==================================================================
     # LLM calling helpers
@@ -617,12 +525,14 @@ class AgentLoop:
         left the provider phase whole), :class:`AgentPaused` (an
         approve/deny card or an ask-user prompt), :class:`ToolCallEnd`
         for each call, and a :class:`TodoUpdate` after any call whose
-        execution changed the live todo list.  A call the availability
-        policy refuses is answered with a failed result before the
-        permission gate, so it never pauses.  Appends a
-        :class:`MessageBlock` to *tool_result_blocks* for each completed
-        call — the caller then feeds them back to the LLM — and records
-        each call's effect on *batch* for the caller's stop decision.
+        execution changed the live todo list.  The manager prepares each
+        call — availability, decision, prompt, and answer channel — and
+        finishes it once the answer is in, producing the call's result
+        and effect; a call refused or invalid at preparation never
+        pauses.  Appends a :class:`MessageBlock` to *tool_result_blocks*
+        for each completed call — the caller then feeds them back to the
+        LLM — and records each call's effect on *batch* for the caller's
+        stop decision.
 
         Availability is evaluated per call against the loop's live
         state: an ``enter_plan_mode`` that succeeded earlier in this
@@ -645,86 +555,30 @@ class AgentLoop:
                 input=call.parameters,
             )
 
-            # --- availability ---
-            # Checked before the permission gate: an unavailable call is
-            # refused outright, so it can never grow an approval card the
-            # user would be asked to decide.  The refusal is an ordinary
-            # failed result — the model reads it and changes course.
-            reason = self._tools.unavailable_reason(
-                call.tool_name, self._state,
-            )
-            result: ToolResult
-            effect: CallEffect
-            if reason is not None:
-                result = ToolResult(
-                    tool_id=call.tool_id,
-                    tool_name=call.tool_name,
-                    success=False,
-                    output="",
-                    error=reason,
-                )
-                effect = CallEffect.CONTINUE
-            else:
-                # --- permission gating ---
-                # The decision is reached once here and handed to the
-                # executor below, so the pause and the execution can never
-                # disagree about what was asked — and the tier rides with
-                # it, so the executor never classifies the call a second
-                # time.
-                decision = self._tools.decision_for(call, self._state)
-
-                # --- pause / execute ---
-                # Every call reaches the same gate.  A normal ASK yields
-                # an approve/deny card; an ask-user call carries its
-                # questions on the same prompt and waits for an answer
-                # array.  The channel opens before the event is yielded so
-                # an answer that arrives immediately has somewhere to
-                # land.  A denial never pauses: there is nothing to ask.
-                if decision.decision is Decision.ASK:
-                    try:
-                        # ASK implies the registry has the tool — an
-                        # unknown name is allowed straight through to the
-                        # executor's error — so the manager builds the
-                        # card the user answers from.
-                        prompt = self._tools.build_call_prompt(call)
-                    except Exception as exc:
-                        # Arguments the tool cannot present (an ask_user
-                        # call with the wrong shape) never reach the user:
-                        # the model gets the error and can retry.
-                        result = ToolResult(
-                            tool_id=call.tool_id,
-                            tool_name=call.tool_name,
-                            success=False,
-                            output="",
-                            error=(
-                                f"Invalid {call.tool_name} call: {exc} "
-                                "Fix the arguments and call it again."
-                            ),
-                        )
-                        effect = CallEffect.CONTINUE
-                    else:
-                        pending = _PendingApproval(
-                            call.tool_id, prompt.choices,
-                        )
-                        self._pending = pending
-                        try:
-                            yield AgentPaused(
-                                prompt=prompt,
-                                tool_id=call.tool_id,
-                            )
-                            result, effect = await self._execute_with_gating(
-                                call, decision,
-                            )
-                        finally:
-                            # A generator closed at the yield never reaches
-                            # _execute_with_gating; release the channel
-                            # here.
-                            if self._pending is pending:
-                                self._pending = None
-                else:
-                    result, effect = await self._execute_with_gating(
-                        call, decision,
+            # --- prepare / pause / execute ---
+            # Every call reaches the same gate.  Preparation resolves the
+            # call up to the point where it may need the user and opens
+            # the answer channel before the pause is yielded, so an
+            # answer that arrives immediately has somewhere to land.  A
+            # call refused or invalid at that point never pauses; a
+            # paused one is answered between the two phases, and the
+            # manager produces the result and effect either way.
+            prepared = self._tools.prepare_call(call, self._state)
+            try:
+                if isinstance(prepared, PausedCall):
+                    yield AgentPaused(
+                        prompt=prepared.prompt,
+                        tool_id=call.tool_id,
                     )
+                result, effect = await self._tools.finish_call(
+                    prepared, state=self._state,
+                )
+            finally:
+                # A generator closed at the yield never reaches
+                # finish_call; release the channel here.  The manager's
+                # identity check keeps a late close from dropping a
+                # newer pause.
+                self._tools.abandon_call(prepared)
 
             yield ToolCallEnd(
                 tool_id=call.tool_id,
@@ -794,84 +648,3 @@ class AgentLoop:
                     )
                 )
             return
-
-    # ==================================================================
-    # Internal helpers
-    # ==================================================================
-
-    async def _execute_with_gating(
-        self,
-        call: ToolCall,
-        decision: ToolDecision,
-    ) -> tuple[ToolResult, CallEffect]:
-        """Wait for the pause (if any), then let the manager answer.
-
-        For :attr:`Decision.ASK` the caller (the ``run()`` loop body) has
-        already opened a :class:`_PendingApproval` and yielded
-        :class:`AgentPaused`, so this method blocks on that channel until
-        the user answers it.  The settled answer is handed to
-        :meth:`ToolManager.execute_gated`, which owns what the decision
-        and the answer mean for the call.  The loop keeps the channel: a
-        front-end answers on a task of its own, and the loop has usually
-        resumed and be waiting here by then — so taking the channel off
-        the loop first would drop exactly those answers.
-
-        "Approve and run automatic" is resolved here — the loop is the
-        only layer that sees which row was chosen — and injected into the
-        granted call as its private ``permission_mode`` argument.  The
-        tool applies the switch inside ``execute``, together with its own
-        state effects, so one logical change produces one notification.
-        Whether it applies before or after its work is the tool's call:
-        ``propose_plan`` validates first and applies on success.
-        """
-        if decision.decision is not Decision.ASK:
-            return await self._tools.execute_gated(
-                call, state=self._state, decision=decision,
-            )
-
-        # The channel the pause opened.  It stays on the loop until the
-        # answer has arrived.
-        pending = self._pending
-        if pending is None:
-            # Only reachable if a pause was never yielded for this call:
-            # a bug in this file, and not one to run a call over.
-            logger.error(
-                "Paused call without an approval channel: %s", call.tool_name
-            )
-            return ToolResult(
-                tool_id=call.tool_id,
-                tool_name=call.tool_name,
-                success=False,
-                output="",
-                error=(
-                    "Internal error: this call was gated but never asked "
-                    "about. It was not executed — nothing was approved."
-                ),
-            ), CallEffect.CONTINUE
-
-        try:
-            await pending.event.wait()
-        finally:
-            # Spent even when the generator is closed mid-wait (a
-            # cancelled turn): a late or duplicate answer must land
-            # nowhere instead of on the next pause.
-            if self._pending is pending:
-                self._pending = None
-
-        chosen = pending.chosen_row
-        granted_permission = (
-            PermissionMode.AUTO
-            if chosen is not None
-            and chosen.level is ChoiceLevel.APPROVE_AUTO
-            else None
-        )
-        return await self._tools.execute_gated(
-            call,
-            state=self._state,
-            decision=decision,
-            verdict=pending.meaning,
-            answers=pending.answers,
-            questions=pending.questions,
-            declined=pending.declined,
-            permission_mode=granted_permission,
-        )

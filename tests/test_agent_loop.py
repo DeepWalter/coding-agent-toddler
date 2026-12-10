@@ -44,13 +44,8 @@ from toddler.tools.base import (
     ToolResult,
 )
 from toddler.tools.executor import CheckpointCallback, ToolExecutor
-from toddler.tools.manager import (
-    CallEffect,
-    ToolDecision,
-    ToolManager,
-)
+from toddler.tools.manager import ToolManager
 from toddler.tools.policy import (
-    Decision,
     FileScopePolicy,
     Permission,
     PermissionMode,
@@ -1350,31 +1345,7 @@ class TestApprovalChannel:
         the time it arrives."""
         assert loop.answer_tool_call("", [PromptAnswer(choice=0)]) is False
         assert loop.answer_tool_call("", None) is False
-        assert loop._pending is None
-
-    async def test_a_gated_call_with_no_channel_is_not_run(
-        self, registry, manager, settings, conv_ctx
-    ):
-        """A call that reaches the gate with no channel opened for it is a
-        bug in the loop, not a question.  It must not run, and must not
-        fall back on whatever the previous call left behind."""
-        loop = self._loop(registry, manager, settings, conv_ctx, [])
-        # An answered call's leftovers, if any, must not reach this one.
-        loop.answer_tool_call("", [PromptAnswer(choice=0)])
-
-        result, effect = await loop._execute_with_gating(
-            ToolCall(
-                tool_id="c1",
-                tool_name="write_stuff",
-                parameters={"content": "unapproved"},
-            ),
-            ToolDecision(Permission.WRITE, Decision.ASK),
-        )
-
-        assert not result.success
-        assert "Internal error" in result.error
-        # The policy is not the user: a broken channel does not end turns.
-        assert effect is CallEffect.CONTINUE
+        assert loop._tools._pause is None
 
 
 # ============================================================================
@@ -2208,10 +2179,10 @@ class TestUserQuestions:
                 isinstance(event, AgentPaused)
                 and event.prompt.choices.type is ChoiceType.QUESTION
             ):
-                assert loop._pending is not None
+                assert loop._tools._pause is not None
                 break
         await gen.aclose()
-        assert loop._pending is None
+        assert loop._tools._pause is None
 
     async def test_nothing_pending_is_rejected(self, loop):
         assert loop.answer_tool_call(
@@ -2539,24 +2510,42 @@ class TestTurnStopping:
         ]
 
     async def test_policy_denial_does_not_end_the_turn(
-        self, stop_registry, stop_manager, settings, conv_ctx,
+        self, settings, conv_ctx, tmp_path,
     ):
         """A blocked restricted call is the policy speaking, not the
         user — it never counts toward an all-denied stop."""
-        loop = self._loop(
-            MockLLMProvider(), stop_manager,
-            settings, conv_ctx,
-        )
-        result, effect = await loop._execute_with_gating(
-            ToolCall(
-                tool_id="p1",
-                tool_name="feedback_gate",
-                parameters={"content": "x"},
+        (tmp_path / ".env").write_text("API_KEY=secret\n")
+        policy = FileScopePolicy(tmp_path, (".env",))
+        registry = ToolRegistry()
+        registry.register(PathTool(scope_policy=policy))
+        llm = MockLLMProvider(responses=[
+            _make_llm_response(
+                tool_blocks=[
+                    _make_tool_use_block(
+                        "p1", "read_path",
+                        {"file_path": str(tmp_path / ".env")},
+                    ),
+                ],
+                stop_reason="tool_use",
             ),
-            ToolDecision(Permission.WRITE, Decision.DENY),
+            _make_llm_response(text="Done", stop_reason="end_turn"),
+        ])
+        loop = self._loop(llm, ToolManager(registry), settings, conv_ctx)
+
+        events = await _collect_events(
+            loop.run("Read .env", config=TEST_TURN_CONFIG),
         )
-        assert not result.success
-        assert effect is CallEffect.CONTINUE
+
+        ends = [e for e in events if isinstance(e, ToolCallEnd)]
+        assert len(ends) == 1
+        assert not ends[0].result.success
+        assert "restricted" in (ends[0].result.error or "")
+        # The refusal is an ordinary failed result: the turn went on to
+        # the next model call instead of stopping.
+        assert llm.call_count == 2
+        finished = [e for e in events if isinstance(e, AgentFinished)]
+        assert len(finished) == 1
+        assert not finished[0].stopped
 
 
 class TestDynamicToolSchemas:
