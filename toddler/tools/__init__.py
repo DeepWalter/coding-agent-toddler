@@ -17,10 +17,15 @@ from toddler.tools.files import EditFile, ReadFile, WriteFile
 from toddler.tools.git import GitBranch, GitCommit, GitDiff, GitLog, GitStatus
 from toddler.tools.manager import (
     CallEffect,
+    DirectCall,
+    ImmediateCall,
+    PausedCall,
+    PreparedCall,
     ToolAvailabilityPolicy,
     ToolDecision,
     ToolManager,
 )
+from toddler.tools.pause import PendingApproval
 from toddler.tools.plan import (
     ENTER_PLAN_MODE_NAME,
     EnterPlanModeTool,
@@ -85,9 +90,15 @@ __all__ = [
     "CheckpointCallback",
     # Manager
     "CallEffect",
+    "DirectCall",
+    "ImmediateCall",
+    "PausedCall",
+    "PreparedCall",
     "ToolAvailabilityPolicy",
     "ToolDecision",
     "ToolManager",
+    # Pause
+    "PendingApproval",
     # File tools
     "ReadFile",
     "WriteFile",

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 
 from toddler.agent.state import AgentState
@@ -14,6 +16,9 @@ from toddler.tools.base import (
 )
 from toddler.tools.manager import (
     CallEffect,
+    DirectCall,
+    ImmediateCall,
+    PausedCall,
     ToolDecision,
     ToolManager,
 )
@@ -254,6 +259,142 @@ def test_invalid_arguments_raise():
                 parameters={"title": "", "plan_markdown": ""},
             ),
         )
+
+
+# ---------------------------------------------------------------------------
+# Call lifecycle — prepare, answer, finish
+# ---------------------------------------------------------------------------
+
+
+def test_an_unavailable_call_is_prepared_finished():
+    manager = ToolManager(_registry(_PlanOnlyTool()))
+
+    prepared = manager.prepare_call(
+        _call("plan_only"), _state(mode=AgentMode.EXECUTE),
+    )
+
+    assert isinstance(prepared, ImmediateCall)
+    assert prepared.result.success is False
+    assert "not available in EXECUTE mode" in (prepared.result.error or "")
+    assert prepared.effect is CallEffect.CONTINUE
+    # No channel opened: there is nothing to answer.
+    assert manager.answer_call("c1", [PromptAnswer(choice=0)]) is False
+
+
+def test_invalid_arguments_become_a_correctable_error():
+    manager = ToolManager(_registry())
+
+    prepared = manager.prepare_call(
+        ToolCall(
+            tool_id="p1",
+            tool_name=PROPOSE_PLAN_NAME,
+            parameters={"title": "", "plan_markdown": ""},
+        ),
+        _state(mode=AgentMode.PLAN),
+    )
+
+    assert isinstance(prepared, ImmediateCall)
+    assert "Invalid propose_plan call" in (prepared.result.error or "")
+    assert prepared.effect is CallEffect.CONTINUE
+    assert manager.answer_call("p1", [PromptAnswer(choice=0)]) is False
+
+
+def test_a_call_needing_no_approval_prepares_direct():
+    manager = ToolManager(_registry(_EchoTool()))
+
+    prepared = manager.prepare_call(_call("echo"), _state())
+
+    assert isinstance(prepared, DirectCall)
+    assert manager.answer_call("", [PromptAnswer(choice=0)]) is False
+
+
+def test_a_gated_call_opens_the_answer_channel():
+    manager = ToolManager(_registry(_WriteTool()))
+
+    prepared = manager.prepare_call(_call("write_stuff"), _state())
+
+    assert isinstance(prepared, PausedCall)
+    assert prepared.prompt.choices is not None
+    # The channel opens before the prompt can reach a front-end.
+    assert manager.answer_call("", [PromptAnswer(choice=0)]) is True
+
+
+def test_a_stale_answer_leaves_the_pause_open():
+    manager = ToolManager(_registry(_WriteTool()))
+    manager.prepare_call(_call("write_stuff"), _state())
+
+    assert manager.answer_call(
+        "other", [PromptAnswer(choice=0)],
+    ) is False
+    assert manager.answer_call("", [PromptAnswer(choice=0)]) is True
+
+
+def test_an_invalid_or_duplicate_answer_lands_nowhere():
+    manager = ToolManager(_registry(_WriteTool()))
+    manager.prepare_call(_call("write_stuff"), _state())
+
+    assert manager.answer_call("c1", [PromptAnswer(choice=99)]) is False
+    assert manager.answer_call("c1", [PromptAnswer(choice=0)]) is True
+    assert manager.answer_call("c1", [PromptAnswer(choice=0)]) is False
+
+
+def test_abandoning_a_pause_closes_the_channel():
+    manager = ToolManager(_registry(_WriteTool()))
+    prepared = manager.prepare_call(_call("write_stuff"), _state())
+
+    manager.abandon_call(prepared)
+
+    assert manager.answer_call("c1", [PromptAnswer(choice=0)]) is False
+
+
+@pytest.mark.asyncio
+async def test_a_direct_call_finishes_by_running():
+    tool = _EchoTool()
+    manager = ToolManager(_registry(tool))
+    state = _state()
+
+    prepared = manager.prepare_call(
+        ToolCall("c1", "echo", {"message": "hi"}), state,
+    )
+    result, effect = await manager.finish_call(prepared, state=state)
+
+    assert result.success
+    assert effect is CallEffect.CONTINUE
+    assert tool.ran is True
+
+
+@pytest.mark.asyncio
+async def test_a_paused_call_waits_for_the_answer_and_runs():
+    tool = _WriteTool()
+    manager = ToolManager(_registry(tool))
+    state = _state()
+    prepared = manager.prepare_call(_call("write_stuff"), state)
+
+    finishing = asyncio.create_task(
+        manager.finish_call(prepared, state=state),
+    )
+    await asyncio.sleep(0)  # let the finish reach its wait
+    assert manager.answer_call("c1", [PromptAnswer(choice=0)]) is True
+    result, effect = await finishing
+
+    assert result.success
+    assert effect is CallEffect.CONTINUE
+    assert tool.ran is True
+
+
+@pytest.mark.asyncio
+async def test_a_declined_pause_finishes_cancelled():
+    tool = _WriteTool()
+    manager = ToolManager(_registry(tool))
+    state = _state()
+    prepared = manager.prepare_call(_call("write_stuff"), state)
+
+    assert manager.answer_call("c1", None) is True
+    result, effect = await manager.finish_call(prepared, state=state)
+
+    assert result.success is False
+    assert effect is CallEffect.CANCELLED
+    assert tool.ran is False
 
 
 # ---------------------------------------------------------------------------

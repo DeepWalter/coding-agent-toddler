@@ -1,11 +1,12 @@
 """ToolManager and its availability policy — the tool boundary.
 
 The manager composes the tool stack — the registry, the availability
-policy, the permission policy, and the executor — behind one entry point.
-The loop asks for schemas, a decision, a prompt, and the result; it never
-reaches into the pieces.  The permission policy is stateless about the
-mode: the manager reads the live gating mode from the agent state and
-passes it in on every decision.
+policy, the permission policy, the executor, and the pause channel —
+behind one entry point.  The loop asks for schemas and pumps events; the
+manager prepares each call, owns the pause the user answers, and produces
+the call's result and effect.  It never reaches into the pieces.  The
+permission policy is stateless about the mode: the manager reads the live
+gating mode from the agent state and passes it in on every decision.
 
 Availability decides which tools a call may use in the current agent mode.
 Every tool is registered in every mode: the registry is the same 15 tools,
@@ -42,6 +43,7 @@ from toddler.tools.names import (
     PROPOSE_PLAN_NAME,
     TODO_TOOL_NAME,
 )
+from toddler.tools.pause import PendingApproval
 from toddler.tools.policy import (
     Decision,
     Permission,
@@ -51,6 +53,7 @@ from toddler.tools.policy import (
 )
 from toddler.tools.prompts import (
     AnswerVerdict,
+    ChoiceLevel,
     PromptAnswer,
     Question,
     ToolCallPrompt,
@@ -63,6 +66,10 @@ if TYPE_CHECKING:
 __all__ = [
     "MAX_PLAN_ENTRIES_PER_TURN",
     "CallEffect",
+    "DirectCall",
+    "ImmediateCall",
+    "PausedCall",
+    "PreparedCall",
     "ToolAvailabilityPolicy",
     "ToolDecision",
     "ToolManager",
@@ -108,6 +115,50 @@ class ToolDecision:
         checkpoint it may not have needed.
         """
         return self.permission is None or self.permission.is_mutating
+
+
+# ---------------------------------------------------------------------------
+# Prepared calls — one call, resolved to its next step
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class PreparedCall:
+    """One call resolved to the next thing that must happen to it.
+
+    :meth:`ToolManager.prepare_call` returns one of three shapes:
+    :class:`ImmediateCall` already has its outcome, :class:`DirectCall`
+    runs under its decision without asking, and :class:`PausedCall`
+    waits on the user.  :meth:`ToolManager.finish_call` consumes it
+    either way, so the loop never assembles a ``(result, effect)`` pair
+    itself.
+    """
+
+    call: ToolCall
+
+
+@dataclass(frozen=True)
+class ImmediateCall(PreparedCall):
+    """A call finished during preparation — refused or invalid."""
+
+    result: ToolResult
+    effect: CallEffect
+
+
+@dataclass(frozen=True)
+class DirectCall(PreparedCall):
+    """A call that runs under *decision* without pausing."""
+
+    decision: ToolDecision
+
+
+@dataclass(frozen=True)
+class PausedCall(PreparedCall):
+    """A call waiting on the user's answer."""
+
+    decision: ToolDecision
+    prompt: ToolCallPrompt
+    pause: PendingApproval
 
 
 # ---------------------------------------------------------------------------
@@ -209,9 +260,12 @@ class ToolAvailabilityPolicy:
 class ToolManager:
     """The tool boundary one agent run talks to.
 
-    Owns the registry, availability policy, permission policy, and
-    executor.  The loop asks for schemas, a decision, a prompt, and the
-    result; it never reaches into the pieces.
+    Owns the registry, availability policy, permission policy, executor,
+    and the live pause.  The loop asks for schemas and pumps events; each
+    call goes through :meth:`prepare_call` and :meth:`finish_call`, which
+    together produce the call's result and effect.  The loop keeps the
+    events — a pause can only be yielded by its generator — but never
+    reaches into the pieces.
 
     Parameters
     ----------
@@ -235,6 +289,10 @@ class ToolManager:
         self._executor = ToolExecutor(
             registry, checkpoint_cb=checkpoint_cb,
         )
+        # The live pause, if any.  One call at a time: the manager
+        # prepares, answers, and finishes a call before the loop moves
+        # to the next one.  See prepare_call / finish_call.
+        self._pause: PendingApproval | None = None
 
     # ------------------------------------------------------------------
     # Registry
@@ -312,6 +370,190 @@ class ToolManager:
         return tool.build_call_prompt(**call.parameters)
 
     # ------------------------------------------------------------------
+    # Call lifecycle — prepare, answer, finish
+    # ------------------------------------------------------------------
+
+    def prepare_call(
+        self, call: ToolCall, state: AgentState,
+    ) -> PreparedCall:
+        """Resolve *call* up to the point where it may need the user.
+
+        Availability is checked first: an unavailable call is refused
+        outright, so it can never grow an approval card the user would
+        be asked to decide.  A call that needs no approval comes back as
+        a :class:`DirectCall` for :meth:`finish_call` to execute; a call
+        that does gets its prompt built and its pause channel opened
+        here — the channel opens before the loop yields the pause, so an
+        answer that arrives immediately has somewhere to land.
+        Arguments the tool cannot present (an ``ask_user`` call with the
+        wrong shape) never reach the user: the model gets a correctable
+        error instead.
+
+        The decision is reached once here and carried on the prepared
+        call, so the pause and the execution can never disagree about
+        what was asked — and the tier rides with it, so the executor
+        never classifies the call a second time.
+        """
+        reason = self.unavailable_reason(call.tool_name, state)
+        if reason is not None:
+            return ImmediateCall(
+                call=call,
+                result=ToolResult(
+                    tool_id=call.tool_id,
+                    tool_name=call.tool_name,
+                    success=False,
+                    output="",
+                    error=reason,
+                ),
+                effect=CallEffect.CONTINUE,
+            )
+
+        decision = self.decision_for(call, state)
+        if decision.decision is not Decision.ASK:
+            return DirectCall(call=call, decision=decision)
+
+        try:
+            prompt = self.build_call_prompt(call)
+        except Exception as exc:
+            return ImmediateCall(
+                call=call,
+                result=ToolResult(
+                    tool_id=call.tool_id,
+                    tool_name=call.tool_name,
+                    success=False,
+                    output="",
+                    error=(
+                        f"Invalid {call.tool_name} call: {exc} "
+                        "Fix the arguments and call it again."
+                    ),
+                ),
+                effect=CallEffect.CONTINUE,
+            )
+
+        if self._pause is not None:
+            logger.warning(
+                "Opening a pause while one is open: %s",
+                self._pause.tool_id,
+            )
+        pending = PendingApproval(call.tool_id, prompt.choices)
+        self._pause = pending
+        return PausedCall(
+            call=call,
+            decision=decision,
+            prompt=prompt,
+            pause=pending,
+        )
+
+    def answer_call(
+        self,
+        tool_id: str,
+        answers: list[PromptAnswer] | None,
+    ) -> bool:
+        """Answer the pending pause and unblock the waiting call.
+
+        *answers* is one :class:`PromptAnswer` per choice the pause asks
+        about — exactly one for a single gate, one per question for an
+        ask-user pause.  ``None`` cancels the pause: nothing it held
+        runs, the run of calls ends, and the turn is cancelled.  A
+        cancelled ask-user pause still answers with its parsed questions
+        in a failed result, though the tool itself does not run.
+
+        Returns ``False`` when nothing is waiting, when *tool_id* names
+        a different call (a stale or multi-tab answer), when the call
+        has already been settled, or when *answers* is not a valid
+        answer to this pause — in which case the pause stays open and
+        the caller may retry with a corrected payload.  The verdict that
+        accepted the answers is recorded with them, so the paused call
+        acts on it without classifying them a second time.
+        """
+        pending = self._pause
+        if pending is None:
+            return False
+        if tool_id and pending.tool_id and pending.tool_id != tool_id:
+            return False
+        if pending.settled:
+            return False
+        if answers is None:
+            pending.settle(declined=True)
+            return True
+        meaning = pending.choices.verdict(answers)
+        if meaning is AnswerVerdict.INVALID:
+            return False
+        pending.settle(answers=answers, meaning=meaning)
+        return True
+
+    async def finish_call(
+        self, prepared: PreparedCall, *, state: AgentState,
+    ) -> tuple[ToolResult, CallEffect]:
+        """Produce *prepared*'s result and what it means for the turn.
+
+        An :class:`ImmediateCall` returns the outcome it already has.  A
+        :class:`DirectCall` runs under its recorded decision.  A
+        :class:`PausedCall` waits here until the front-end answers or
+        declines, then executes under the recorded decision.
+
+        "Approve and run automatic" is resolved here — the manager is
+        the only layer holding the answer — and injected into the
+        granted call as its private ``permission_mode`` argument.  The
+        tool applies the switch inside ``execute``, together with its
+        own state effects, so one logical change produces one
+        notification.  Whether it applies before or after its work is
+        the tool's call: ``propose_plan`` validates first and applies on
+        success.
+        """
+        if isinstance(prepared, ImmediateCall):
+            return prepared.result, prepared.effect
+
+        if isinstance(prepared, PausedCall):
+            pending = prepared.pause
+            try:
+                await pending.event.wait()
+            finally:
+                # Spent even when a cancelled turn closes the loop
+                # mid-wait: a late or duplicate answer must land nowhere
+                # instead of on the next pause.
+                self._release(pending)
+
+            permission_mode = (
+                PermissionMode.AUTO
+                if pending.chosen_row is not None
+                and pending.chosen_row.level is ChoiceLevel.APPROVE_AUTO
+                else None
+            )
+            return await self.execute_gated(
+                prepared.call,
+                state=state,
+                decision=prepared.decision,
+                verdict=pending.meaning,
+                answers=pending.answers,
+                questions=pending.questions,
+                declined=pending.declined,
+                permission_mode=permission_mode,
+            )
+
+        return await self.execute_gated(
+            prepared.call,
+            state=state,
+            decision=prepared.decision,
+        )
+
+    def abandon_call(self, prepared: PreparedCall) -> None:
+        """Release *prepared*'s pause if it is still the open one.
+
+        The loop calls this when a turn is cancelled at the pause: the
+        generator is closed before :meth:`finish_call` is reached, so
+        the channel it opened must be retired here.  The identity check
+        keeps a late close from dropping a newer call's pause.
+        """
+        if isinstance(prepared, PausedCall):
+            self._release(prepared.pause)
+
+    def _release(self, pending: PendingApproval) -> None:
+        """Retire *pending* if it is still the manager's open pause."""
+        if self._pause is pending:
+            self._pause = None
+
+    # ------------------------------------------------------------------
     # Execution
     # ------------------------------------------------------------------
 
@@ -380,14 +622,14 @@ class ToolManager:
           the user's words, ``DENIED`` refuses it, and *declined* — a
           cancelled pause — ends the turn.
 
-        *permission_mode* is the loop's resolution of an ``APPROVE_AUTO``
-        row: for a granted single gate it joins the private injected
-        arguments, and the tool applies it inside ``execute``.  ``None``
-        means the gate did not change gating; the keyword is then never
-        injected.
+        *permission_mode* is the manager's resolution of an
+        ``APPROVE_AUTO`` row: for a granted single gate it joins the
+        private injected arguments, and the tool applies it inside
+        ``execute``.  ``None`` means the gate did not change gating; the
+        keyword is then never injected.
 
-        The caller keeps the pause channel and the events; this method
-        only reads the answer that settled them.
+        The events stay with the loop; this method only reads the answer
+        that settled the pause.
         """
         tool = self._registry.get(call.tool_name)
         if tool is None:
