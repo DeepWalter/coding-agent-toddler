@@ -11,7 +11,7 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
-from toddler.tools.git import _MAX_OUTPUT, GitDiff, _git, _truncate
+from toddler.tools.builtin.git import _MAX_OUTPUT, GitDiff, _git, _truncate
 
 # ============================================================================
 # Helpers

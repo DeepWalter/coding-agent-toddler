@@ -22,10 +22,10 @@ from toddler.session.state_machine import (
     SessionStateMachine,
 )
 from toddler.tools.base import AgentMode
-from toddler.tools.plan import Plan
+from toddler.tools.builtin.plan import Plan
+from toddler.tools.builtin.todo import TodoItem, TodoStatus
 from toddler.tools.policy import Decision, FileScope, Permission, PermissionMode
 from toddler.tools.prompts import PromptAnswer
-from toddler.tools.todo import TodoItem, TodoStatus
 
 # ============================================================================
 # Helper — build a Plan with a generated id

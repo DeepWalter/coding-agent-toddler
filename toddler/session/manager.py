@@ -42,9 +42,9 @@ from toddler.session.state_machine import SessionStateMachine
 from toddler.session.storage import StorageManager
 from toddler.tools import create_default_registry
 from toddler.tools.base import AgentMode, ToolResult
+from toddler.tools.builtin.todo import TodoItem, has_unfinished_todos
 from toddler.tools.manager import ToolManager
 from toddler.tools.policy import FileScopePolicy, PermissionMode
-from toddler.tools.todo import TodoItem, has_unfinished_todos
 
 logger = logging.getLogger(__name__)
 

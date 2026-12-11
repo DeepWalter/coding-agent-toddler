@@ -21,7 +21,7 @@ from toddler.tools.base import (
     ToolResult,
     _no_turn_state,
 )
-from toddler.tools.names import TODO_TOOL_NAME
+from toddler.tools.builtin._names import TODO_TOOL_NAME
 from toddler.tools.policy import Permission
 from toddler.tools.registry import TOOL_CATALOG
 

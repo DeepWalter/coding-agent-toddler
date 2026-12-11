@@ -27,16 +27,16 @@ from toddler.tools.base import (
     ToolCall,
     ToolResult,
 )
+from toddler.tools.builtin.plan import ENTER_PLAN_MODE_NAME, PROPOSE_PLAN_NAME
+from toddler.tools.builtin.todo import TODO_TOOL_NAME, TodoItem, TodoStatus
 from toddler.tools.manager import (
     MAX_PLAN_ENTRIES_PER_TURN,
     ToolAvailabilityPolicy,
     ToolDecision,
     ToolManager,
 )
-from toddler.tools.plan import ENTER_PLAN_MODE_NAME, PROPOSE_PLAN_NAME
 from toddler.tools.policy import Decision, Permission
 from toddler.tools.prompts import PromptAnswer
-from toddler.tools.todo import TODO_TOOL_NAME, TodoItem, TodoStatus
 
 
 def _registry():

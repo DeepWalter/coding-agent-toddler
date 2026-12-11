@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from toddler.agent.state import AgentState
 from toddler.tools.base import AgentMode
+from toddler.tools.builtin.todo import TodoItem, TodoStatus
 from toddler.tools.policy import PermissionMode
-from toddler.tools.todo import TodoItem, TodoStatus
 
 
 def _state(

@@ -26,8 +26,8 @@ from toddler.cli.renderer import (
 )
 from toddler.llm.responses import TokenUsage
 from toddler.tools.base import ToolResult
+from toddler.tools.builtin.todo import TodoItem, TodoStatus
 from toddler.tools.prompts import Question, QuestionChoice, ToolCallPrompt
-from toddler.tools.todo import TodoItem, TodoStatus
 
 
 class _FakeClock:

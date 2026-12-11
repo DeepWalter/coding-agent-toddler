@@ -14,6 +14,7 @@ from toddler.tools.base import (
     ToolCall,
     ToolResult,
 )
+from toddler.tools.builtin.plan import PROPOSE_PLAN_NAME, PlanValidationError
 from toddler.tools.manager import (
     CallEffect,
     DirectCall,
@@ -22,7 +23,6 @@ from toddler.tools.manager import (
     ToolDecision,
     ToolManager,
 )
-from toddler.tools.plan import PROPOSE_PLAN_NAME, PlanValidationError
 from toddler.tools.policy import (
     Decision,
     FileScope,

@@ -21,6 +21,7 @@ from toddler.agent.events import (
 from toddler.llm import TokenUsage
 from toddler.llm.messages import Message, MessageBlock
 from toddler.tools.base import ToolResult
+from toddler.tools.builtin.todo import TodoItem, TodoStatus
 from toddler.tools.prompts import (
     ChoiceType,
     PromptChoices,
@@ -28,7 +29,6 @@ from toddler.tools.prompts import (
     QuestionChoice,
     ToolCallPrompt,
 )
-from toddler.tools.todo import TodoItem, TodoStatus
 from toddler.web.events import (
     serialize_event,
     serialize_token_usage,

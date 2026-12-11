@@ -21,7 +21,7 @@ from toddler.context.reminders import (
 )
 from toddler.context.window import ContextWindowManager
 from toddler.llm import Message, MessageBlock
-from toddler.tools.todo import TodoItem, TodoStatus
+from toddler.tools.builtin.todo import TodoItem, TodoStatus
 
 REMINDER = "<system-reminder>x"
 

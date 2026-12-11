@@ -30,7 +30,7 @@ from toddler.agent.events import (
 )
 from toddler.llm import TokenUsage
 from toddler.llm.messages import Message
-from toddler.tools import HIDDEN_TOOL_NAMES, ToolResult
+from toddler.tools import ToolResult, hidden_tool_names
 from toddler.web.files import (
     tool_path,
     tool_path_abs,
@@ -187,7 +187,7 @@ def serialize_transcript(messages: list[Message], root: Path) -> list[dict]:  # 
             if (
                 block.type == "tool_use"
                 and block.tool_id
-                and block.tool_name not in HIDDEN_TOOL_NAMES
+                and block.tool_name not in hidden_tool_names()
             ):
                 tool_input = block.tool_input or {}
                 entries.append({
@@ -234,7 +234,7 @@ def serialize_event(event: AgentEvent, root: Path) -> dict | None:  # noqa: C901
     # only say the same thing a second time.
     if (
         isinstance(event, (ToolUseStart, ToolCallStart, ToolCallEnd))
-        and event.tool_name in HIDDEN_TOOL_NAMES
+        and event.tool_name in hidden_tool_names()
     ):
         return None
 

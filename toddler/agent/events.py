@@ -8,8 +8,8 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from toddler.llm import TokenUsage
     from toddler.tools.base import ToolResult
+    from toddler.tools.builtin.todo import TodoItem
     from toddler.tools.prompts import ToolCallPrompt
-    from toddler.tools.todo import TodoItem
 
 
 # ---------------------------------------------------------------------------

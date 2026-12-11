@@ -18,8 +18,9 @@ toddler/
   llm/                LLM provider abstraction (OpenAI-compatible), types,
                       token counting
   session/            SQLite-backed session persistence, database, models
-  tools/              Tool registry, base protocol, executor, filesystem, git,
-                      plan, search, shell subprocess
+  tools/              Tool registry, base protocol, executor, manager, policy
+    builtin/          Built-in tool implementations: filesystem, git, plan,
+                      question, search, shell subprocess, todo
   checkpoint/         Snapshot/checkpoint management
   utils/              Shared CLI and logging helpers
 ```

@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import pytest
 
-from toddler.tools.search import Glob, Grep
+from toddler.tools.builtin.search import Glob, Grep
 
 # ============================================================================
 # Fixtures and helpers

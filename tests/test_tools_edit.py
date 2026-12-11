@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import pytest
 
-from toddler.tools.files import EditFile
+from toddler.tools.builtin.files import EditFile
 
 # ============================================================================
 # Fixtures

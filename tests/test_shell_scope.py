@@ -13,8 +13,8 @@ from pathlib import Path
 
 import pytest
 
+from toddler.tools.builtin.shell import Shell
 from toddler.tools.policy import FileScope, FileScopePolicy
-from toddler.tools.shell import Shell
 
 
 @pytest.fixture

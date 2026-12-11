@@ -5,6 +5,14 @@ from __future__ import annotations
 import pytest
 
 from toddler.tools.base import ALL_MODES
+from toddler.tools.builtin.question import (
+    MAX_CHOICES,
+    MAX_QUESTIONS,
+    MIN_CHOICES,
+    OTHER_CHOICE_TITLE,
+    QuestionTool,
+    parse_questions,
+)
 from toddler.tools.policy import (
     Decision,
     FileScope,
@@ -16,14 +24,6 @@ from toddler.tools.prompts import (
     ChoiceType,
     PromptAnswer,
     QuestionValidationError,
-)
-from toddler.tools.question import (
-    MAX_CHOICES,
-    MAX_QUESTIONS,
-    MIN_CHOICES,
-    OTHER_CHOICE_TITLE,
-    QuestionTool,
-    parse_questions,
 )
 
 # ---------------------------------------------------------------------------

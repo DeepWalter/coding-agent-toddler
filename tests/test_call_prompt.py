@@ -19,8 +19,10 @@ from pathlib import Path
 import pytest
 
 from toddler.tools.base import BaseTool, ToolResult
-from toddler.tools.files import EditFile, ReadFile, WriteFile
-from toddler.tools.git import GitCommit
+from toddler.tools.builtin.files import EditFile, ReadFile, WriteFile
+from toddler.tools.builtin.git import GitCommit
+from toddler.tools.builtin.search import Grep
+from toddler.tools.builtin.shell import Shell
 from toddler.tools.prompts import (
     ALLOW_CALL_TITLE,
     DEFAULT_SINGLE_CHOICES,
@@ -35,8 +37,6 @@ from toddler.tools.prompts import (
     QuestionChoice,
     ToolCallPrompt,
 )
-from toddler.tools.search import Grep
-from toddler.tools.shell import Shell
 
 
 class _BareTool(BaseTool):

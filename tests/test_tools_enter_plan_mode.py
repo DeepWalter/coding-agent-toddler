@@ -5,13 +5,13 @@ from __future__ import annotations
 import pytest
 
 from toddler.agent.state import AgentState
-from toddler.tools import HIDDEN_TOOL_NAMES
+from toddler.tools import hidden_tool_names
 from toddler.tools.base import (
     CALL_DESCRIPTION_PARAM,
     CALL_DESCRIPTION_USAGE,
     AgentMode,
 )
-from toddler.tools.plan import ENTER_PLAN_MODE_NAME, EnterPlanModeTool
+from toddler.tools.builtin.plan import ENTER_PLAN_MODE_NAME, EnterPlanModeTool
 from toddler.tools.policy import Permission
 
 
@@ -48,7 +48,7 @@ def test_the_tool_is_read_only_and_drawn():
     assert tool.permission is Permission.READ
     assert tool.visible is True
     assert tool.available_modes == frozenset({AgentMode.EXECUTE})
-    assert ENTER_PLAN_MODE_NAME not in HIDDEN_TOOL_NAMES
+    assert ENTER_PLAN_MODE_NAME not in hidden_tool_names()
     assert "Available in EXECUTE mode only" in tool.description
 
 

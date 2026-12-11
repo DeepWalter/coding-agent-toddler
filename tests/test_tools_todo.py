@@ -15,10 +15,9 @@ from toddler.config.settings import Settings
 from toddler.session.database import SQLiteDatabase
 from toddler.session.manager import SessionManager
 from toddler.session.storage import StorageManager
-from toddler.tools import HIDDEN_TOOL_NAMES
+from toddler.tools import hidden_tool_names
 from toddler.tools.base import AgentMode
-from toddler.tools.policy import Permission
-from toddler.tools.todo import (
+from toddler.tools.builtin.todo import (
     MAX_TODOS,
     TODO_STATUSES,
     TodoItem,
@@ -29,6 +28,7 @@ from toddler.tools.todo import (
     has_unfinished_todos,
     parse_todos,
 )
+from toddler.tools.policy import Permission
 
 # ---------------------------------------------------------------------------
 # Validation
@@ -168,7 +168,7 @@ def test_tool_is_bookkeeping_only():
     assert tool.visible is False
     assert tool.available_modes == frozenset({AgentMode.EXECUTE})
     assert "Available in EXECUTE mode only" in tool.description
-    assert "todo_write" in HIDDEN_TOOL_NAMES
+    assert "todo_write" in hidden_tool_names()
 
 
 def test_tool_schema_uses_the_status_vocabulary():

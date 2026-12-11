@@ -20,6 +20,12 @@ class ToolRegistry:
     It provides lookup by name and can serialize all registered tools into
     the OpenAI ``tools`` API format.
 
+    Tools are iterated and serialized in a canonical order: by the module
+    that defines them — builtin paths share a prefix, so this is discovery
+    order — then registration order within a module.  The registry's wire
+    order therefore never depends on which module an import happened to
+    load first.
+
     Tools are added either as instances or from the class definition itself,
     with :meth:`register` doubling as a decorator::
 
@@ -119,13 +125,26 @@ class ToolRegistry:
     # Bulk access
     # ------------------------------------------------------------------
 
+    def _ordered(self) -> list[BaseTool]:
+        """Return every tool in canonical order.
+
+        Sorting by defining module puts the builtin tools in discovery
+        order; the sort is stable, so tools from the same module keep the
+        order they were registered (and defined) in.  Every ordered view
+        of the registry goes through here, so they cannot disagree.
+        """
+        return sorted(
+            self._tools.values(),
+            key=lambda tool: type(tool).__module__,
+        )
+
     def list_names(self) -> list[str]:
-        """Return sorted list of registered tool names."""
-        return sorted(self._tools)
+        """Return registered tool names in canonical (serialization) order."""
+        return [tool.name for tool in self._ordered()]
 
     def list_all(self) -> list[BaseTool]:
-        """Return every registered tool instance."""
-        return list(self._tools.values())
+        """Return every registered tool instance in canonical order."""
+        return self._ordered()
 
     def to_api_schemas(self) -> list[dict]:
         """Return the OpenAI-compatible tool schema list for every tool.
@@ -133,7 +152,7 @@ class ToolRegistry:
         This is what gets passed as the ``tools`` parameter to the chat
         completions API.
         """
-        return [tool.to_api_schema() for tool in self._tools.values()]
+        return [tool.to_api_schema() for tool in self._ordered()]
 
     def __repr__(self) -> str:
         return f"ToolRegistry(name={self.name!r}, tools={len(self._tools)})"

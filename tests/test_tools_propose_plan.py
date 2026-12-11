@@ -5,9 +5,9 @@ from __future__ import annotations
 import pytest
 
 from toddler.agent.state import AgentState
-from toddler.tools import HIDDEN_TOOL_NAMES
+from toddler.tools import hidden_tool_names
 from toddler.tools.base import AgentMode
-from toddler.tools.plan import (
+from toddler.tools.builtin.plan import (
     PROPOSE_PLAN_NAME,
     Plan,
     PlanValidationError,
@@ -112,7 +112,7 @@ def test_the_tool_is_interactive_and_drawn():
     assert tool.visible is True
     assert tool.available_modes == frozenset({AgentMode.PLAN})
     assert tool.handles_permission_choice is True
-    assert PROPOSE_PLAN_NAME not in HIDDEN_TOOL_NAMES
+    assert PROPOSE_PLAN_NAME not in hidden_tool_names()
     assert "Available in PLAN mode only" in tool.description
 
 

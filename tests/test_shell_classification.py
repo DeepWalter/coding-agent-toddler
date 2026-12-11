@@ -1,6 +1,6 @@
 """Shell command classification — every command in it, or nothing.
 
-:func:`~toddler.tools.shell.classify_command` decides whether a command
+:func:`~toddler.tools.builtin.shell.classify_command` decides whether a command
 is auto-approved or needs confirmation.  The rule under test is that a
 safe prefix must not launder what follows it: a command is safe only when
 every command it runs is, however they are joined.
@@ -10,8 +10,8 @@ from __future__ import annotations
 
 import pytest
 
+from toddler.tools.builtin.shell import Shell, classify_command
 from toddler.tools.policy import Permission
-from toddler.tools.shell import Shell, classify_command
 
 # ---------------------------------------------------------------------------
 # Chaining

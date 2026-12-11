@@ -37,12 +37,12 @@ from enum import Enum
 from typing import TYPE_CHECKING, Any
 
 from toddler.tools.base import AgentMode, BaseTool, ToolCall, ToolResult
-from toddler.tools.executor import CheckpointCallback, ToolExecutor
-from toddler.tools.names import (
+from toddler.tools.builtin import (
     ENTER_PLAN_MODE_NAME,
     PROPOSE_PLAN_NAME,
     TODO_TOOL_NAME,
 )
+from toddler.tools.executor import CheckpointCallback, ToolExecutor
 from toddler.tools.pause import PendingApproval
 from toddler.tools.policy import (
     Decision,

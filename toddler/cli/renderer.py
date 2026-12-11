@@ -50,12 +50,13 @@ from toddler.agent.events import (
     ToolUseStart,
 )
 from toddler.llm import TokenUsage
-from toddler.tools import HIDDEN_TOOL_NAMES, QuestionTool
+from toddler.tools import hidden_tool_names
 from toddler.tools.base import CALL_DESCRIPTION_PARAM
-from toddler.tools.plan import PROPOSE_PLAN_NAME
+from toddler.tools.builtin.plan import PROPOSE_PLAN_NAME
+from toddler.tools.builtin.question import QuestionTool
+from toddler.tools.builtin.shell import Shell
+from toddler.tools.builtin.todo import TodoItem, TodoStatus
 from toddler.tools.prompts import ChoiceType
-from toddler.tools.shell import Shell
-from toddler.tools.todo import TodoItem, TodoStatus
 from toddler.utils.format import estimate_tokens, format_span, format_tokens
 
 if TYPE_CHECKING:
@@ -1070,9 +1071,9 @@ class StreamingRenderer(Renderer):
         so the row is a skeleton until the execution start fills it.  A
         tool that declares itself invisible gets no row: what it does is
         already on screen as an event of its own (see
-        :data:`~toddler.tools.HIDDEN_TOOL_NAMES`).
+        :func:`~toddler.tools.hidden_tool_names`).
         """
-        if event.tool_name in HIDDEN_TOOL_NAMES:
+        if event.tool_name in hidden_tool_names():
             self._hidden_ids.add(event.tool_id)
             return
         self._close_thinking()
@@ -1095,7 +1096,7 @@ class StreamingRenderer(Renderer):
         :meth:`on_tool_use_start`) — so the panel keeps one row per call,
         in first-seen order.
         """
-        if event.tool_name in HIDDEN_TOOL_NAMES:
+        if event.tool_name in hidden_tool_names():
             self._hidden_ids.add(event.tool_id)
             return
         self._close_thinking()
@@ -1692,9 +1693,9 @@ class NonStreamingRenderer(Renderer):
         The call's description rides along after it — there is no table here
         to give it a column of its own.  A tool that declares itself
         invisible prints nothing: what it does is already printed as an
-        event of its own (see :data:`~toddler.tools.HIDDEN_TOOL_NAMES`).
+        event of its own (see :func:`~toddler.tools.hidden_tool_names`).
         """
-        if event.tool_name in HIDDEN_TOOL_NAMES:
+        if event.tool_name in hidden_tool_names():
             return
         label = _format_tool_call(event.tool_name, event.input)
         description = _tool_description(event.input)
@@ -1703,7 +1704,7 @@ class NonStreamingRenderer(Renderer):
 
     def on_tool_call_end(self, event: ToolCallEnd) -> None:
         """Print the tool result (or error) inline."""
-        if event.tool_name in HIDDEN_TOOL_NAMES:
+        if event.tool_name in hidden_tool_names():
             return
         result = event.result
 

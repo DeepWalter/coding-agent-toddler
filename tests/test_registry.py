@@ -6,12 +6,17 @@ from __future__ import annotations
 import inspect
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
-from toddler.tools import HIDDEN_TOOL_NAMES, create_default_registry
+import toddler.tools.builtin as builtin
+from toddler.tools import create_default_registry, hidden_tool_names
 from toddler.tools.base import BaseTool, ToolResult
-from toddler.tools.plan import ProposePlanTool
+from toddler.tools.builtin import load_builtin_tools
+from toddler.tools.builtin.files import ReadFile
+from toddler.tools.builtin.plan import ProposePlanTool
+from toddler.tools.builtin.todo import TodoWriteTool
 from toddler.tools.prompts import (
     ChoiceLevel,
     ChoiceType,
@@ -19,7 +24,10 @@ from toddler.tools.prompts import (
     QuestionValidationError,
 )
 from toddler.tools.registry import TOOL_CATALOG, ToolRegistry
-from toddler.tools.todo import TodoWriteTool
+
+# The catalog is populated when a registry is built; these tests inspect the
+# definitions directly, so load the built-in modules the same way.
+load_builtin_tools()
 
 #: Every tool the catalog registers, in registry order.  Spelled out rather
 #: than derived from the catalog: adding a tool without registering it (or
@@ -199,12 +207,12 @@ class TestHiddenToolNames:
         call *is* the record, so it draws a card."""
         assert TodoWriteTool.visible is False
         assert ProposePlanTool.visible is True
-        assert "todo_write" in HIDDEN_TOOL_NAMES
-        assert "propose_plan" not in HIDDEN_TOOL_NAMES
+        assert "todo_write" in hidden_tool_names()
+        assert "propose_plan" not in hidden_tool_names()
 
     def test_a_tool_that_declares_nothing_is_drawn(self):
-        assert "shell" not in HIDDEN_TOOL_NAMES
-        assert "read_file" not in HIDDEN_TOOL_NAMES
+        assert "shell" not in hidden_tool_names()
+        assert "read_file" not in hidden_tool_names()
 
     def test_the_set_cannot_drift_from_the_declarations(self):
         """A name listed by hand, or a declaration the set ignores, both
@@ -212,13 +220,13 @@ class TestHiddenToolNames:
         declared = {
             tool.name for tool in TOOL_CATALOG.list_all() if not tool.visible
         }
-        assert declared == HIDDEN_TOOL_NAMES
+        assert declared == hidden_tool_names()
 
     def test_hidden_is_not_the_same_question_as_shipped(self):
         """Two declarations, two questions: what the front-ends draw, and
         what a session is handed.  ``todo_write`` is hidden but shipped —
         every tool ships, so the tools block stays stable."""
-        assert set(HIDDEN_TOOL_NAMES) == {"todo_write"}
+        assert set(hidden_tool_names()) == {"todo_write"}
         assert "todo_write" in create_default_registry()
 
 
@@ -231,10 +239,10 @@ class TestDefaultRegistry:
         assert create_default_registry().name == "default"
 
     def test_the_catalog_holds_every_tool_defined(self):
-        assert TOOL_CATALOG.list_names() == sorted(CATALOG_NAMES)
+        assert TOOL_CATALOG.list_names() == CATALOG_NAMES
 
     def test_the_factory_hands_out_every_catalog_tool(self):
-        assert create_default_registry().list_names() == sorted(BUILTIN_NAMES)
+        assert create_default_registry().list_names() == BUILTIN_NAMES
 
     def test_the_factory_preserves_the_catalog_order(self):
         """The serialized order is part of the cached prefix — pin it."""
@@ -259,7 +267,57 @@ class TestDefaultRegistry:
         registry.register(EchoTool())
 
         assert create_default_registry() is not TOOL_CATALOG
-        assert TOOL_CATALOG.list_names() == sorted(CATALOG_NAMES)
+        assert TOOL_CATALOG.list_names() == CATALOG_NAMES
+
+
+class TestCanonicalOrder:
+    """Registration order is not serialization order: the registry sorts
+    by defining module, and every ordered view agrees."""
+
+    def test_registration_order_does_not_decide_any_view(self):
+        registry = ToolRegistry()
+        registry.register(TodoWriteTool())
+        registry.register(ReadFile())
+
+        assert registry.list_names() == ["read_file", "todo_write"]
+        assert [tool.name for tool in registry.list_all()] == [
+            "read_file", "todo_write",
+        ]
+        assert [
+            schema["function"]["name"]
+            for schema in registry.to_api_schemas()
+        ] == ["read_file", "todo_write"]
+
+
+class TestBuiltinDiscovery:
+    """The builtin package finds its tool modules itself — adding a module
+    is enough, there is no import list to update."""
+
+    def test_every_tool_module_is_loaded(self):
+        loaded = {
+            module.__name__.rsplit(".", 1)[-1]
+            for module in load_builtin_tools()
+        }
+        on_disk = {
+            path.stem
+            for path in Path(builtin.__file__).parent.glob("*.py")
+            if path.stem != "__init__" and not path.stem.startswith("_")
+        }
+        assert loaded == on_disk
+
+    def test_private_modules_are_skipped(self):
+        """Helpers such as ``_names`` are imported by their callers, not
+        discovered as tool definitions."""
+        loaded = {
+            module.__name__.rsplit(".", 1)[-1]
+            for module in load_builtin_tools()
+        }
+        assert "_names" not in loaded
+
+    def test_loading_again_neither_registers_nor_reorders(self):
+        before = [tool.name for tool in TOOL_CATALOG.list_all()]
+        load_builtin_tools()
+        assert [tool.name for tool in TOOL_CATALOG.list_all()] == before
 
 
 # ---------------------------------------------------------------------------

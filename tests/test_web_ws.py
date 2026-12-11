@@ -30,7 +30,7 @@ from toddler.llm import LLMResponse, Message, MessageBlock, TokenUsage
 from toddler.session.models import MAX_TITLE_LENGTH
 from toddler.session.state_machine import SessionMode
 from toddler.tools.base import AgentMode
-from toddler.tools.plan import Plan
+from toddler.tools.builtin.plan import Plan
 from toddler.web.app import create_app
 
 # ============================================================================

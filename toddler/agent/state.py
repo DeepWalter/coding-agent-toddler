@@ -17,8 +17,8 @@ from collections.abc import Callable
 
 from toddler.context.reminders import plan_mode_reminder, todo_reminder
 from toddler.tools.base import AgentMode
+from toddler.tools.builtin.todo import TodoState, has_unfinished_todos
 from toddler.tools.policy import PermissionMode
-from toddler.tools.todo import TodoState, has_unfinished_todos
 
 __all__ = ["AgentState"]
 

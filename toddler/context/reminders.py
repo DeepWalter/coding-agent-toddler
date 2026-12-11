@@ -12,7 +12,7 @@ the text builders for the live mode and todo list.  It stays free of a
 runtime ``toddler.tools`` import — importing any tool module runs the
 tools package ``__init__``, which registers the whole catalog at import
 time.  The item shape is only needed for annotations, so
-:class:`~toddler.tools.todo.TodoItem` is imported under ``TYPE_CHECKING``;
+:class:`~toddler.tools.builtin.todo.TodoItem` is imported under ``TYPE_CHECKING``;
 the marker is read off the item's own status.
 """
 
@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING
 from toddler.llm import Message, MessageBlock
 
 if TYPE_CHECKING:
-    from toddler.tools.todo import TodoItem
+    from toddler.tools.builtin.todo import TodoItem
 
 __all__ = [
     "REMINDER_CLOSE",

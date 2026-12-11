@@ -38,10 +38,10 @@ from toddler.agent.stop_conditions import StopConditionChecker
 from toddler.config.models import TurnConfig
 from toddler.llm import Message, MessageBlock, TokenUsage
 from toddler.tools.base import AgentMode, ToolCall, ToolResult
+from toddler.tools.builtin.todo import TodoItem
 from toddler.tools.manager import CallEffect, PausedCall, ToolManager
 from toddler.tools.policy import PermissionMode
 from toddler.tools.prompts import PromptAnswer
-from toddler.tools.todo import TodoItem
 
 if TYPE_CHECKING:
     from toddler.agent.handler import BaseHandler

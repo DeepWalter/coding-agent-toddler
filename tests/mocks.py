@@ -23,7 +23,7 @@ from toddler.llm import (
     TokenUsage,
 )
 from toddler.llm.base import BaseLLMProvider
-from toddler.tools.plan import Plan
+from toddler.tools.builtin.plan import Plan
 
 __all__ = [
     "TEST_MODEL",
