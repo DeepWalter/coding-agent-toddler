@@ -12,12 +12,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from toddler.tools.base import BaseTool, ToolResult
-from toddler.tools.policy import (
-    FileScope,
-    FileScopePolicy,
-    Permission,
-    display_path,
-)
+from toddler.tools.builtin._names import EXPANSION_MARK
+from toddler.tools.policy import Permission, display_path
 from toddler.tools.registry import TOOL_CATALOG
 
 if TYPE_CHECKING:
@@ -256,10 +252,6 @@ _PATTERN_FLAGS = {"-name", "-iname", "-path", "-ipath", "-regex", "-regexp"}
 # a delimiter or a file descriptor instead.
 _FILE_REDIRECTIONS = {"<", ">", ">>"}
 
-# What the shell expands at run time.  A token carrying one names a file
-# this scanner cannot know — only that there is one to ask about.
-_EXPANSION_MARK = "$"
-
 # Glob metacharacters: a token carrying one and matching nothing literally
 # names whatever it expands to.
 _GLOB_CHARS = "*?["
@@ -279,8 +271,8 @@ def _working_dir(working_dir: str | None) -> Path:
     return display_path(working_dir) if working_dir else Path.cwd()
 
 
-def _scan_command(command: str, cwd: Path) -> tuple[list[Path], bool]:
-    """The files *command* names, and whether one hides behind an expansion.
+def _scan_command(command: str, cwd: Path) -> list[Path]:
+    """The files *command* names, expansions reported as written.
 
     A scan, not a parse: it reads the tokens a command hands to a program
     that opens files, and answers with what they name.  Missing one is
@@ -291,17 +283,21 @@ def _scan_command(command: str, cwd: Path) -> tuple[list[Path], bool]:
     inclusion by evidence — a token is a path when it exists, when the
     shell would create it (a redirection target), or when it is a glob
     that matches something.
+
+    A token the shell would expand is not a path this scan can place, but
+    it is still reported — as written — because it is evidence of a reach
+    the call will make.  The permission manager reads the mark as a scope
+    it must ask about.
     """
     segments = _split_segments(command) or []
     paths: list[Path] = []
-    has_expansion = False
     for tokens in segments:
-        has_expansion = has_expansion or any(
-            _EXPANSION_MARK in token for token in tokens
+        paths.extend(
+            Path(token) for token in tokens if EXPANSION_MARK in token
         )
         for token, names_a_file in _segment_operands(tokens):
             paths.extend(_token_paths(token, cwd, names_a_file=names_a_file))
-    return paths, has_expansion
+    return paths
 
 
 def _segment_operands(tokens: list[str]) -> Iterator[tuple[str, bool]]:
@@ -353,9 +349,10 @@ def _segment_operands(tokens: list[str]) -> Iterator[tuple[str, bool]]:
 
 def _token_paths(token: str, cwd: Path, *, names_a_file: bool) -> list[Path]:
     """The files *token* could name, resolved against *cwd*."""
-    if not token or _EXPANSION_MARK in token:
+    if not token or EXPANSION_MARK in token:
         # The shell expands it at run time — the scan reports the
-        # expansion instead of guessing at the file behind it.
+        # expansion itself (in ``_scan_command``) instead of guessing at
+        # the file behind it.
         return []
     try:
         path = Path(token).expanduser()
@@ -436,10 +433,7 @@ class Shell(BaseTool):
         self,
         default_timeout: int = 60,
         max_output: int = 50_000,
-        *,
-        scope_policy: FileScopePolicy | None = None,
     ) -> None:
-        super().__init__(scope_policy=scope_policy)
         self._default_timeout = default_timeout
         self._max_output = max_output
 
@@ -463,39 +457,26 @@ class Shell(BaseTool):
     # ------------------------------------------------------------------
 
     def get_scope_paths(self, **kwargs) -> list[Path]:
-        """The files the command names, plus where it runs."""
-        return self._scan(kwargs)[0]
-
-    def get_file_scope(self, **kwargs) -> FileScope:
-        """Place the command's files.
+        """The files the command names, plus where it runs.
 
         A command is not confined to what it names on its face: ``cat``
         with a path takes it, but so does a redirection, a flag value, or
-        a glob.  What the scan cannot see through — an expansion the shell
-        performs at run time — asks instead of being assumed local, since
-        assuming is what would let ``cat $SECRET`` through.
+        a glob, and a word the shell expands names a file this scan cannot
+        know.  That word is reported as written — the permission manager
+        reads it as a reach it must ask about, never as a local path.
         """
-        paths, has_expansion = self._scan(kwargs)
-        scope = self.scope_policy.classify_many(paths)
-        if scope is FileScope.RESTRICTED:
-            return scope
-        if has_expansion:
-            return FileScope.EXTERNAL
-        return scope
+        return self._scan(kwargs)
 
-    def _scan(self, kwargs: dict) -> tuple[list[Path], bool]:
-        """The paths this call reaches, and whether one hides behind an
-        expansion.
+    def _scan(self, kwargs: dict) -> list[Path]:
+        """The paths this call reaches.
 
         The working directory is part of the reach — the command runs *in*
         it — so a session rooted somewhere other than the process working
         directory asks rather than allowing whatever the command finds.
         """
         cwd = _working_dir(kwargs.get("working_dir"))
-        paths, has_expansion = _scan_command(
-            str(kwargs.get("command", "")), cwd
-        )
-        return [cwd, *paths], has_expansion
+        paths = _scan_command(str(kwargs.get("command", "")), cwd)
+        return [cwd, *paths]
 
     # ------------------------------------------------------------------
     # Execution

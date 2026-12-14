@@ -5,8 +5,10 @@ policy, the permission policy, the executor, and the pause channel —
 behind one entry point.  The loop asks for schemas and pumps events; the
 manager prepares each call, owns the pause the user answers, and produces
 the call's result and effect.  It never reaches into the pieces.  The
-permission policy is stateless about the mode: the manager reads the live
-gating mode from the agent state and passes it in on every decision.
+permission policy owns the session's file scope — each call's paths come
+from the tool and are placed there — and is stateless about the mode: the
+manager reads the live gating mode from the agent state and passes it in
+on every decision.
 
 Availability decides which tools a call may use in the current agent mode.
 Every tool is registered in every mode: the registry is the same 15 tools,
@@ -46,10 +48,10 @@ from toddler.tools.executor import CheckpointCallback, ToolExecutor
 from toddler.tools.pause import PendingApproval
 from toddler.tools.policy import (
     Decision,
+    FileScopePolicy,
     Permission,
     PermissionManager,
     PermissionMode,
-    blocked_message,
 )
 from toddler.tools.prompts import (
     AnswerVerdict,
@@ -275,6 +277,11 @@ class ToolManager:
     checkpoint_cb:
         Pre-execution hook for creating checkpoints before mutating
         tools.
+    scope_policy:
+        Where this session's workspace and restricted paths are.  Owned
+        by the permission manager, which places the paths each tool
+        reports; omitted, that manager falls back to the process working
+        directory.
     """
 
     def __init__(
@@ -282,10 +289,11 @@ class ToolManager:
         registry: ToolRegistry,
         *,
         checkpoint_cb: CheckpointCallback | None = None,
+        scope_policy: FileScopePolicy | None = None,
     ) -> None:
         self._registry = registry
         self._availability = ToolAvailabilityPolicy(registry)
-        self._permission_manager = PermissionManager()
+        self._permission_manager = PermissionManager(scope_policy)
         self._executor = ToolExecutor(
             registry, checkpoint_cb=checkpoint_cb,
         )
@@ -329,18 +337,23 @@ class ToolManager:
     ) -> ToolDecision:
         """Classify *call* and consult the gate with *state*'s mode.
 
-        Unknown tool -> ``Decision.ALLOW`` (the executor owns the
-        "Unknown tool" path).  A classification failure logs and asks;
+        The tool answers for its own call — its tier, and the paths it
+        would touch — and the permission manager places those paths
+        against the session's workspace and restricted list.  Unknown
+        tool -> ``Decision.ALLOW`` (the executor owns the "Unknown tool"
+        path).  A classification failure logs and asks;
         ``permission=None`` makes it checkpoint as mutating.  The
-        permission policy is stateless — the live mode rides in from the
-        state on every decision.
+        permission policy is stateless about the mode — the live mode
+        rides in from the state on every decision.
         """
         tool = self._registry.get(call.tool_name)
         if tool is None:
             return ToolDecision(None, Decision.ALLOW)   # the executor errors
         try:
             perm = tool.get_permission(**call.parameters)
-            scope = tool.get_file_scope(**call.parameters)
+            scope = self._permission_manager.classify(
+                tool.get_scope_paths(**call.parameters)
+            )
         except Exception:
             logger.exception(
                 "Could not classify %s — asking", call.tool_name,
@@ -659,7 +672,9 @@ class ToolManager:
                 tool_name=call.tool_name,
                 success=False,
                 output="",
-                error=blocked_message(tool, call.parameters),
+                error=self._permission_manager.blocked_message(
+                    tool, call.parameters
+                ),
             ), CallEffect.CONTINUE
 
         # Nothing to ask — go straight to execution.

@@ -1016,10 +1016,10 @@ class TestFileScopeGating:
         def build(workspace: Path, responses, mode=PermissionMode.MANUAL):
             policy = FileScopePolicy(workspace, (".env",))
             registry = ToolRegistry()
-            registry.register(PathTool(scope_policy=policy))
+            registry.register(PathTool())
             loop = AgentLoop(
                 MockLLMProvider(responses=responses),
-                ToolManager(registry),
+                ToolManager(registry, scope_policy=policy),
                 settings,
                 context=conv_ctx,
             )
@@ -2537,7 +2537,7 @@ class TestTurnStopping:
         (tmp_path / ".env").write_text("API_KEY=secret\n")
         policy = FileScopePolicy(tmp_path, (".env",))
         registry = ToolRegistry()
-        registry.register(PathTool(scope_policy=policy))
+        registry.register(PathTool())
         llm = MockLLMProvider(responses=[
             _make_llm_response(
                 tool_blocks=[
@@ -2550,7 +2550,9 @@ class TestTurnStopping:
             ),
             _make_llm_response(text="Done", stop_reason="end_turn"),
         ])
-        loop = self._loop(llm, ToolManager(registry), settings, conv_ctx)
+        loop = self._loop(
+            llm, ToolManager(registry, scope_policy=policy), settings, conv_ctx,
+        )
 
         events = await _collect_events(
             loop.run("Read .env", config=TEST_TURN_CONFIG),

@@ -14,7 +14,34 @@ from pathlib import Path
 import pytest
 
 from toddler.tools.builtin.shell import Shell
-from toddler.tools.policy import FileScope, FileScopePolicy
+from toddler.tools.policy import (
+    FileScope,
+    FileScopePolicy,
+    Permission,
+    PermissionManager,
+)
+
+
+class _ShellUnderTest:
+    """The shell paired with the gate that places its paths.
+
+    The tool reports what its command names; the permission manager owns
+    the policy that reads those paths as a scope.  Bundling the two keeps
+    each test about the scan, not the wiring.
+    """
+
+    def __init__(self, policy: FileScopePolicy) -> None:
+        self.tool = Shell()
+        self._manager = PermissionManager(policy)
+
+    def get_permission(self, **kwargs) -> Permission:
+        return self.tool.get_permission(**kwargs)
+
+    def get_scope_paths(self, **kwargs) -> list[Path]:
+        return self.tool.get_scope_paths(**kwargs)
+
+    def scope(self, **kwargs) -> FileScope:
+        return self._manager.classify(self.tool.get_scope_paths(**kwargs))
 
 
 @pytest.fixture
@@ -31,13 +58,13 @@ def workspace(tmp_path: Path, monkeypatch) -> Path:
 
 
 @pytest.fixture
-def shell(workspace: Path) -> Shell:
+def shell(workspace: Path) -> _ShellUnderTest:
     policy = FileScopePolicy(workspace, (".env", ".env.local"))
-    return Shell(scope_policy=policy)
+    return _ShellUnderTest(policy)
 
 
-def scope_of(shell: Shell, command: str, **kwargs) -> FileScope:
-    return shell.get_file_scope(command=command, **kwargs)
+def scope_of(shell: _ShellUnderTest, command: str, **kwargs) -> FileScope:
+    return shell.scope(command=command, **kwargs)
 
 
 # ---------------------------------------------------------------------------

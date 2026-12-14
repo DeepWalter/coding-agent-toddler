@@ -118,10 +118,7 @@ def hidden_tool_names() -> frozenset[str]:
 # ---------------------------------------------------------------------------
 
 
-def create_default_registry(
-    *,
-    scope_policy: FileScopePolicy | None = None,
-) -> ToolRegistry:
+def create_default_registry() -> ToolRegistry:
     """Return a :class:`ToolRegistry` holding every catalog tool.
 
     Every module under ``builtin/`` is discovered and imported first (each
@@ -136,19 +133,12 @@ def create_default_registry(
 
     Every call builds new instances: the caller owns the registry it gets,
     free to add or drop a tool without reaching the definitions or any
-    other session.  *scope_policy* is the session's, handed to each tool so
-    it can place the files a call names; a tool that never receives one
-    falls back to the working directory.
-
-    Parameters
-    ----------
-    scope_policy:
-        Where this session's workspace and restricted paths are.  Built
-        by :class:`~toddler.session.manager.SessionManager`, which owns
-        the working directory the tools run in.
+    other session.  A tool carries no session state — the paths a call
+    names are reported to the tool manager's permission manager, which
+    owns the file-scope policy that places them.
     """
     load_builtin_tools()
     registry = ToolRegistry(name="default")
     for definition in TOOL_CATALOG.list_all():
-        registry.register(type(definition)(scope_policy=scope_policy))
+        registry.register(type(definition)())
     return registry

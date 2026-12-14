@@ -8,8 +8,6 @@ from enum import StrEnum
 from pathlib import Path
 
 from toddler.tools.policy import (
-    FileScope,
-    FileScopePolicy,
     Permission,
     display_path,
     expand_path,
@@ -250,22 +248,6 @@ class BaseTool(ABC):
     #: — overrides that method instead of declaring these.
     path_params: tuple[str, ...] = ()
 
-    #: The session's :class:`FileScopePolicy`, handed in by
-    #: :func:`~toddler.tools.create_default_registry`.  A class attribute
-    #: so that a tool whose ``__init__`` never reaches this class — the
-    #: definition-time catalog, a test double — still answers with the
-    #: default policy instead of raising.
-    _scope_policy: FileScopePolicy | None = None
-
-    def __init__(self, *, scope_policy: FileScopePolicy | None = None) -> None:
-        """Store the session's scope policy.
-
-        A tool is constructed once, without knowing its session; the
-        registry hands the policy in so that later calls can be placed
-        against the workspace they were made in.
-        """
-        self._scope_policy = scope_policy
-
     @abstractmethod
     async def execute(self, **kwargs) -> ToolResult:
         """Execute the tool with the given keyword arguments.
@@ -315,20 +297,8 @@ class BaseTool(ABC):
         return self.permission
 
     # ------------------------------------------------------------------
-    # File scope
+    # File paths
     # ------------------------------------------------------------------
-
-    @property
-    def scope_policy(self) -> FileScopePolicy:
-        """The policy that places this tool's files.
-
-        Handed in at construction; a tool that never received one — a
-        bare tool in a test, the definition-time catalog — builds a
-        default policy for the process working directory on first use.
-        """
-        if self._scope_policy is None:
-            self._scope_policy = FileScopePolicy.default()
-        return self._scope_policy
 
     def get_scope_paths(self, **kwargs) -> list[Path]:
         """The paths this invocation would touch.
@@ -338,10 +308,10 @@ class BaseTool(ABC):
         the command string — because only the tool knows what base its
         arguments resolve against.
 
-        The paths are named as they were given, not resolved: the policy
-        resolves them itself before comparing, and a refusal reads better
-        when it names the path the caller used than the one the
-        filesystem knows it by.
+        The paths are named as they were given, not resolved: the
+        permission manager places them against the session's workspace
+        and restricted list, and a refusal reads better when it names the
+        path the caller used than the one the filesystem knows it by.
         """
         paths: list[Path] = []
         for name in self.path_params:
@@ -349,15 +319,6 @@ class BaseTool(ABC):
             if path is not None:
                 paths.append(path)
         return paths
-
-    def get_file_scope(self, **kwargs) -> FileScope:
-        """The effective :class:`FileScope` of this invocation.
-
-        Asked alongside :meth:`get_permission` for every call.  A tool
-        that names no file answers ``WORKSPACE``: there is no reach to
-        place, and the permission tier alone then decides.
-        """
-        return self.scope_policy.classify_many(self.get_scope_paths(**kwargs))
 
     # ------------------------------------------------------------------
     # Serialisation
@@ -493,8 +454,10 @@ class BaseTool(ABC):
         the others alone.
 
         A sibling of :meth:`summarize_call`, not a replacement: that one
-        is still the line :func:`blocked_message` and the checkpoint
-        callback write down.
+        is still the line the checkpoint callback writes down, and the
+        one
+        :meth:`~toddler.tools.policy.PermissionManager.blocked_message`
+        quotes in a refusal.
         """
         return ToolCallPrompt(
             title=self._prompt_title(**kwargs),

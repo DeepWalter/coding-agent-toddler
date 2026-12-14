@@ -25,7 +25,7 @@ from toddler.tools.manager import (
 )
 from toddler.tools.policy import (
     Decision,
-    FileScope,
+    FileScopePolicy,
     Permission,
     PermissionMode,
 )
@@ -83,9 +83,11 @@ class _UnclassifiableTool(_EchoTool):
 
 class _RestrictedTool(_EchoTool):
     name = "restricted"
-
-    def get_file_scope(self, **kwargs) -> FileScope:
-        return FileScope.RESTRICTED
+    parameters = {
+        "type": "object",
+        "properties": {"file_path": {"type": "string"}},
+    }
+    path_params = ("file_path",)
 
 
 class _PlanOnlyTool(_EchoTool):
@@ -204,9 +206,16 @@ def test_a_write_is_allowed_under_auto_gating():
     assert decision.decision is Decision.ALLOW
 
 
-def test_a_restricted_scope_is_denied():
-    decision = ToolManager(_registry(_RestrictedTool())).decision_for(
-        _call("restricted"), _state(),
+def test_a_restricted_scope_is_denied(tmp_path):
+    policy = FileScopePolicy(tmp_path, (".env",))
+    manager = ToolManager(_registry(_RestrictedTool()), scope_policy=policy)
+    decision = manager.decision_for(
+        ToolCall(
+            tool_id="c1",
+            tool_name="restricted",
+            parameters={"file_path": str(tmp_path / ".env")},
+        ),
+        _state(),
     )
     assert decision.decision is Decision.DENY
 

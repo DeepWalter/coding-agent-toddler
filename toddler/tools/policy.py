@@ -1,10 +1,11 @@
 """Permission and file-scope policy — what may run, and where it may reach.
 
-:class:`PermissionManager` answers the tier question — read, write,
-shell, interact — and :class:`FileScopePolicy` answers the reach
-question — workspace, external, restricted.  The tool boundary builds one
-of each; the gate asks both about every call, and this module is the only
-place either answer is decided.
+A tool answers two questions about a call: its tier — read, write,
+shell, interact — and the paths it would touch.  :class:`PermissionManager`
+answers the rest.  It owns the session's :class:`FileScopePolicy`, places
+the reported paths, and decides what the tier reaching that scope means.
+The gate asks it about every call, and this module is the only place any
+of those answers is decided.
 """
 
 from __future__ import annotations
@@ -14,6 +15,8 @@ from collections.abc import Iterable
 from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING
+
+from toddler.tools.builtin import EXPANSION_MARK
 
 if TYPE_CHECKING:
     from toddler.tools.base import BaseTool
@@ -25,7 +28,6 @@ __all__ = [
     "Permission",
     "PermissionManager",
     "PermissionMode",
-    "blocked_message",
     "display_path",
     "expand_path",
 ]
@@ -192,10 +194,9 @@ class FileScopePolicy:
 
     One instance per session, built by
     :class:`~toddler.session.manager.SessionManager` from the working
-    directory and the configured restricted list, and handed to every
-    tool as it is constructed (see
-    :func:`~toddler.tools.create_default_registry`) so a tool can answer
-    for its own call.
+    directory and the configured restricted list, and owned by the
+    session's :class:`PermissionManager`, which places the paths each
+    tool reports.
 
     The workspace root and every restricted entry are expanded and
     resolved once, here, so all later comparisons are resolved against
@@ -231,12 +232,12 @@ class FileScopePolicy:
         """A policy for the process working directory and the configured
         restricted paths.
 
-        What a tool answers with when it was handed no session policy —
-        a bare ``Shell()`` in a test, the definition-time catalog.  The
-        config is imported here rather than at module level: importing
-        ``toddler.config`` builds the settings singleton (and loads
-        ``~/.toddler/.env``), and ``tools.policy`` is imported by nearly
-        everything.
+        What a :class:`PermissionManager` answers with when it was handed
+        no session policy — a bare manager in a test, a tool boundary with
+        no session.  The config is imported here rather than at module
+        level: importing ``toddler.config`` builds the settings singleton
+        (and loads ``~/.toddler/.env``), and ``tools.policy`` is imported
+        by nearly everything.
         """
         from toddler.config import defaults
 
@@ -259,6 +260,12 @@ class FileScopePolicy:
         ``WORKSPACE`` when it is the root or beneath it, ``EXTERNAL``
         otherwise — including when the path cannot be resolved at all,
         which asks rather than allows.
+
+        A path still carrying a shell expansion (:data:`EXPANSION_MARK`)
+        is ``EXTERNAL`` too: the shell would open a file the spelling does
+        not name, so the only honest answer is to ask.  A restricted match
+        still wins — a path the user listed is refused however it is
+        spelled.
         """
         resolved = _resolve_path(path, base=self._root)
         if resolved is None:
@@ -270,6 +277,8 @@ class FileScopePolicy:
         lexical = _normalize_path(path, base=self._root)
         if lexical is not None and self._is_restricted(lexical):
             return FileScope.RESTRICTED
+        if EXPANSION_MARK in str(path):
+            return FileScope.EXTERNAL
         if resolved == self._root or self._root in resolved.parents:
             return FileScope.WORKSPACE
         return FileScope.EXTERNAL
@@ -325,12 +334,43 @@ class FileScopePolicy:
 class PermissionManager:
     """The gating policy — what a tier reaching a scope decides.
 
-    Stateless about the mode: the caller passes the agent's live
-    :class:`PermissionMode` into every :meth:`decide`, so the policy can
-    be shared without mirroring the agent state.  The loop's gate is the
-    only caller, and it is the only thing standing between a tool call
-    and its execution.
+    Owns the session's :class:`FileScopePolicy`: a tool reports the paths
+    its call names (:meth:`~toddler.tools.base.BaseTool.get_scope_paths`)
+    and this is the only place they are placed.  Stateless about the mode:
+    the caller passes the agent's live :class:`PermissionMode` into every
+    :meth:`decide`, so the policy can be shared without mirroring the
+    agent state.  The loop's gate is the only caller, and it is the only
+    thing standing between a tool call and its execution.
     """
+
+    def __init__(self, scope_policy: FileScopePolicy | None = None) -> None:
+        """Store the session's file-scope policy.
+
+        A manager built without one — a bare test, a boundary with no
+        session — falls back to the process working directory on first
+        use, through :attr:`scope_policy`.
+        """
+        self._scope_policy = scope_policy
+
+    @property
+    def scope_policy(self) -> FileScopePolicy:
+        """The policy that places a call's files.
+
+        Built on first use when none was handed in, for the process
+        working directory and the configured restricted paths.  Lazy for
+        the same reason :meth:`FileScopePolicy.default` imports its config
+        lazily: constructing a manager must not build the settings
+        singleton.
+        """
+        if self._scope_policy is None:
+            self._scope_policy = FileScopePolicy.default()
+        return self._scope_policy
+
+    def classify(
+        self, paths: Iterable[str | os.PathLike[str] | None]
+    ) -> FileScope:
+        """The strictest scope among *paths* — one call's reach."""
+        return self.scope_policy.classify_many(paths)
 
     def decide(
         self,
@@ -371,19 +411,21 @@ class PermissionManager:
         # later tool introduces — a new tier has to ask before it may run.
         return Decision.ASK
 
+    def blocked_message(self, tool: BaseTool, params: dict) -> str:
+        """What a call refused by the restricted policy reports.
 
-def blocked_message(tool: BaseTool, params: dict) -> str:
-    """What a call refused by the restricted policy reports.
-
-    It reaches the model as the call's result and stays in the transcript,
-    so it names the path that was refused and says that retrying is
-    pointless — a bare refusal invites the same call, spelled differently.
-    """
-    match = tool.scope_policy.restricted_match(tool.get_scope_paths(**params))
-    where = f"'{match}'" if match is not None else "a restricted path"
-    return (
-        f"Blocked: {tool.summarize_call(**params)} touches {where}, which "
-        f"is restricted and cannot be read or written. The call was not "
-        f"executed and cannot be approved — tell the user this path is "
-        f"off-limits instead of retrying it."
-    )
+        It reaches the model as the call's result and stays in the
+        transcript, so it names the path that was refused and says that
+        retrying is pointless — a bare refusal invites the same call,
+        spelled differently.
+        """
+        match = self.scope_policy.restricted_match(
+            tool.get_scope_paths(**params)
+        )
+        where = f"'{match}'" if match is not None else "a restricted path"
+        return (
+            f"Blocked: {tool.summarize_call(**params)} touches {where}, "
+            f"which is restricted and cannot be read or written. The call "
+            f"was not executed and cannot be approved — tell the user this "
+            f"path is off-limits instead of retrying it."
+        )

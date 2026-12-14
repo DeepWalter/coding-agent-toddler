@@ -109,9 +109,9 @@ class SessionManager:
         # which drop the agent but must not silently reset gating.
         self._permission_seed = PermissionMode.MANUAL
 
-        # Where the tools' files live — the working directory the registry
-        # hands to every tool, so a tool can place the paths a call names
-        # rather than judging them from wherever the process happens to be.
+        # Where the tools' files live — the working directory the tool
+        # manager's permission manager places every call against, rather
+        # than judging paths from wherever the process happens to be.
         self._scope_policy = FileScopePolicy(
             workspace_root=self._repo_root,
             restricted=settings.restricted_paths,
@@ -121,10 +121,11 @@ class SessionManager:
         # serialized list is part of the provider's cached prefix and must
         # never change mid-conversation.
         self._tool_manager = ToolManager(
-            create_default_registry(scope_policy=self._scope_policy),
+            create_default_registry(),
             checkpoint_cb=create_checkpoint_callback(
                 ckpt_manager=self._ckpt_mgr,
             ),
+            scope_policy=self._scope_policy,
         )
 
         # Current session + context (set via resolve())

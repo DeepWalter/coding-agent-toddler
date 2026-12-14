@@ -12,10 +12,10 @@ Import order does not reach the wire: every ordered view of
 the serialized tools block stays stable whatever order the filesystem
 enumerates modules in.
 
-The tool-name constants live in ``_names`` and are re-exported here, so a
-caller that needs a name as data imports it from this package rather than
-reaching into a private module — without importing the tool module that
-defines it.
+The constants shared with the tool boundary live in ``_names`` and are
+re-exported here, so a caller that needs one as data imports it from this
+package rather than reaching into a private module — without importing
+the tool module that defines it.
 
 This package holds definitions only.  The registry, executor, manager,
 and policy live one level up: they run the tools, and are not tools
@@ -30,12 +30,14 @@ from types import ModuleType
 
 from toddler.tools.builtin._names import (
     ENTER_PLAN_MODE_NAME,
+    EXPANSION_MARK,
     PROPOSE_PLAN_NAME,
     TODO_TOOL_NAME,
 )
 
 __all__ = [
     "ENTER_PLAN_MODE_NAME",
+    "EXPANSION_MARK",
     "PROPOSE_PLAN_NAME",
     "TODO_TOOL_NAME",
     "load_builtin_tools",

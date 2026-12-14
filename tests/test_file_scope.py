@@ -13,9 +13,16 @@ from pathlib import Path
 
 import pytest
 
+from toddler.agent.state import AgentState
 from toddler.tools import create_default_registry
-from toddler.tools.base import BaseTool, ToolResult
-from toddler.tools.policy import FileScope, FileScopePolicy
+from toddler.tools.base import BaseTool, ToolCall, ToolResult
+from toddler.tools.manager import ToolManager
+from toddler.tools.policy import (
+    Decision,
+    FileScope,
+    FileScopePolicy,
+    PermissionManager,
+)
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -242,32 +249,49 @@ class ProbeTool(BaseTool):
 
 
 class TestToolScope:
-    """A tool answers for its own call, in the base its own arguments use."""
+    """A tool reports the paths its call names; the permission manager
+    owns the policy that places them."""
 
-    def test_declared_paths_are_placed(self, policy, workspace):
-        tool = ProbeTool(scope_policy=policy)
+    @pytest.fixture
+    def manager(self, policy):
+        return PermissionManager(policy)
+
+    def test_declared_paths_are_placed(self, manager, workspace):
+        tool = ProbeTool()
         assert (
-            tool.get_file_scope(file_path=str(workspace / ".env"))
+            manager.classify(
+                tool.get_scope_paths(file_path=str(workspace / ".env"))
+            )
             is FileScope.RESTRICTED
         )
         assert (
-            tool.get_file_scope(file_path=str(workspace / "pkg" / "mod.py"))
+            manager.classify(
+                tool.get_scope_paths(
+                    file_path=str(workspace / "pkg" / "mod.py")
+                )
+            )
             is FileScope.WORKSPACE
         )
-        assert tool.get_file_scope(file_path="/etc/hosts") is FileScope.EXTERNAL
+        assert (
+            manager.classify(tool.get_scope_paths(file_path="/etc/hosts"))
+            is FileScope.EXTERNAL
+        )
 
-    def test_a_tool_that_names_no_file_is_the_workspace(self, policy):
-        tool = ProbeTool(scope_policy=policy)
-        assert tool.get_file_scope() is FileScope.WORKSPACE
+    def test_a_tool_that_names_no_file_is_the_workspace(self, manager):
+        assert (
+            manager.classify(ProbeTool().get_scope_paths())
+            is FileScope.WORKSPACE
+        )
 
-    def test_a_tool_built_without_a_policy_falls_back_to_the_working_directory(
+    def test_a_manager_built_without_a_policy_falls_back_to_the_working_directory(
         self, workspace, monkeypatch
     ):
-        """A bare tool — a test double, the definition-time catalog — still
-        answers; the answer is just about wherever the process is."""
+        """A bare manager — a test double, a boundary with no session —
+        still answers; the answer is just about wherever the process is."""
         monkeypatch.chdir(workspace)
-        tool = ProbeTool()
-        assert tool.get_file_scope(file_path=".env") is FileScope.RESTRICTED
+        manager = PermissionManager()
+        paths = ProbeTool().get_scope_paths(file_path=".env")
+        assert manager.classify(paths) is FileScope.RESTRICTED
 
 
 class TestRestrictedPathsConfig:
@@ -362,21 +386,41 @@ class TestSessionWiring:
         assert "restricted" in ends[0].result.error
 
 
-class TestPolicyThreading:
-    """Every default tool carries the session's policy — the gate reads the
-    tool's answer, so a tool that kept a default one would be judged
-    against the wrong workspace."""
+class TestPolicyWiring:
+    """The tool boundary hands the session's policy to its permission
+    manager — the only place a call's paths are placed, so every tool is
+    judged against the workspace the session was given."""
 
-    def test_every_default_tool_gets_the_policy(self, workspace):
+    def test_the_manager_places_calls_with_the_sessions_policy(
+        self, workspace,
+    ):
         policy = FileScopePolicy(workspace, (".env",))
-        registry = create_default_registry(scope_policy=policy)
+        manager = ToolManager(
+            create_default_registry(), scope_policy=policy,
+        )
+        call = ToolCall(
+            tool_id="c1",
+            tool_name="read_file",
+            parameters={"file_path": str(workspace / ".env")},
+        )
+        assert (
+            manager.decision_for(call, AgentState()).decision
+            is Decision.DENY
+        )
 
-        tools = registry.list_all()
-        assert tools
-        assert all(tool.scope_policy is policy for tool in tools)
-
-    def test_without_a_policy_every_tool_still_answers(self):
-        """Bare construction is the catalog's contract; the fallback keeps
-        a tool answerable rather than raising when the gate asks."""
-        registry = create_default_registry()
-        assert all(tool.scope_policy for tool in registry.list_all())
+    def test_without_a_policy_the_working_directory_is_the_workspace(
+        self, workspace, monkeypatch,
+    ):
+        """Bare construction is the boundary's contract; the fallback keeps
+        every call placeable rather than raising when the gate asks."""
+        monkeypatch.chdir(workspace)
+        manager = ToolManager(create_default_registry())
+        call = ToolCall(
+            tool_id="c1",
+            tool_name="read_file",
+            parameters={"file_path": ".env"},
+        )
+        assert (
+            manager.decision_for(call, AgentState()).decision
+            is Decision.DENY
+        )
