@@ -111,7 +111,6 @@ def test_the_tool_is_interactive_and_drawn():
     assert tool.permission is Permission.INTERACT
     assert tool.visible is True
     assert tool.available_modes == frozenset({AgentMode.PLAN})
-    assert tool.handles_permission_choice is True
     assert PROPOSE_PLAN_NAME not in hidden_tool_names()
     assert "Available in PLAN mode only" in tool.description
 

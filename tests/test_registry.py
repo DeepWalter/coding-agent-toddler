@@ -337,8 +337,8 @@ def test_every_catalog_tool_accepts_the_agent_state_keyword():
 
 
 def test_the_permission_choice_contract_matches_the_gate_rows():
-    """A tool offering the run-automatic row declares the contract and
-    accepts the mode keyword the loop injects; no other tool does."""
+    """A tool offering the run-automatic row accepts the mode keyword
+    the loop injects; no other tool does."""
     for tool in TOOL_CATALOG.list_all():
         try:
             choices = tool._prompt_choices()
@@ -357,13 +357,11 @@ def test_the_permission_choice_contract_matches_the_gate_rows():
         )
         parameters = inspect.signature(tool.execute).parameters
         if offers_auto:
-            assert tool.handles_permission_choice is True, tool.name
             assert "permission_mode" in parameters, tool.name
             param = parameters["permission_mode"]
             assert param.kind is inspect.Parameter.KEYWORD_ONLY, tool.name
             assert param.default is None, tool.name
         else:
-            assert tool.handles_permission_choice is False, tool.name
             assert "permission_mode" not in parameters, tool.name
 
 

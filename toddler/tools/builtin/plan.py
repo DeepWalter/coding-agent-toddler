@@ -200,10 +200,6 @@ class ProposePlanTool(BaseTool):
     #: The proposal belongs to the research phase.
     available_modes = frozenset({AgentMode.PLAN})
 
-    #: Its gate offers the run-automatic row, so a granted call may carry
-    #: the injected gating mode; this tool applies it in ``execute``.
-    handles_permission_choice = True
-
     #: Input, not risk: the pause is the user's plan decision.
     permission = Permission.INTERACT
 

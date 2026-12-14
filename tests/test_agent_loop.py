@@ -828,13 +828,12 @@ class TestPermissionMode:
 class AutoApproveGateTool(WriteTool):
     """A WRITE gate offering the run-automatic approval.
 
-    Applies the injected gating mode itself — the contract for a tool
-    declaring ``handles_permission_choice``.
+    Applies the injected gating mode itself — the tool's side of the
+    ``permission_mode`` contract.
     """
 
     name = "auto_gate"
     should_fail = False
-    handles_permission_choice = True
 
     def __init__(self) -> None:
         super().__init__()

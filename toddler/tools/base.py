@@ -227,13 +227,6 @@ class BaseTool(ABC):
     #: call made in the wrong one.
     available_modes: frozenset[AgentMode] = ALL_MODES
 
-    #: Whether this tool offers a gate row that changes the agent's
-    #: permission mode.  Such a tool declares ``APPROVE_AUTO`` among its
-    #: rows and accepts the injected ``permission_mode`` keyword in
-    #: ``execute``, applying it together with its other state effects —
-    #: the loop resolves the chosen row, the tool performs the change.
-    handles_permission_choice: bool = False
-
     #: Whether the console draws a card for calls to this tool.  A tool
     #: whose effect already reaches the browser as a frame of its own —
     #: ``todo_write``, whose list arrives as ``todo_update`` —
@@ -271,12 +264,12 @@ class BaseTool(ABC):
         ``None`` — a direct call with no turn — by returning
         :func:`_no_turn_state`.  Tools that ignore it are untouched.
 
-        A tool declaring :attr:`handles_permission_choice` also accepts a
+        A tool whose gate offers the ``APPROVE_AUTO`` row also accepts a
         keyword-only ``permission_mode: PermissionMode | None = None``.
-        The loop fills it only when a granted gate chose the
-        ``APPROVE_AUTO`` row; the tool applies it to the agent state as
-        part of the same execution.  It is not a model argument and never
-        appears in the schema or the stored call.
+        The loop fills it only when a granted pause chose that row; the
+        tool applies it to the agent state as part of the same
+        execution.  It is not a model argument and never appears in the
+        schema or the stored call.
         """
         ...
 
