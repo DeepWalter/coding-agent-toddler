@@ -169,9 +169,7 @@ class EchoTool(BaseTool):
             output=f"Echo: {msg}",
         )
 
-    @property
-    def permission(self) -> Permission:
-        return Permission.READ
+    permission = Permission.READ
 
 
 class FailingTool(BaseTool):
@@ -192,9 +190,7 @@ class FailingTool(BaseTool):
             error="Simulated failure",
         )
 
-    @property
-    def permission(self) -> Permission:
-        return Permission.READ
+    permission = Permission.READ
 
 
 class WriteTool(BaseTool):
@@ -218,9 +214,7 @@ class WriteTool(BaseTool):
             output=f"Wrote: {content}",
         )
 
-    @property
-    def permission(self) -> Permission:
-        return Permission.WRITE
+    permission = Permission.WRITE
 
 
 class FeedbackGateTool(WriteTool):
@@ -272,9 +266,7 @@ class DangerousTool(BaseTool):
             output=f"Ran: {cmd}",
         )
 
-    @property
-    def permission(self) -> Permission:
-        return Permission.SHELL_DANGEROUS
+    permission = Permission.SHELL_DANGEROUS
 
 
 class RecordingTool(BaseTool):
@@ -291,7 +283,7 @@ class RecordingTool(BaseTool):
 
     def __init__(self, log: list[str], tier: Permission = Permission.WRITE):
         self._log = log
-        self._tier = tier
+        self.permission = tier
 
     async def execute(self, **kwargs) -> ToolResult:
         self._log.append("tool")
@@ -300,10 +292,6 @@ class RecordingTool(BaseTool):
             success=True,
             output=f"Ran: {kwargs.get('content', '')}",
         )
-
-    @property
-    def permission(self) -> Permission:
-        return self._tier
 
 
 # ============================================================================
@@ -989,9 +977,7 @@ class PathTool(BaseTool):
             output=f"Read: {kwargs.get('file_path')}",
         )
 
-    @property
-    def permission(self) -> Permission:
-        return Permission.READ
+    permission = Permission.READ
 
 
 class TestFileScopeGating:
@@ -2713,9 +2699,7 @@ class _TrackingWriteTool(BaseTool):
         super().__init__()
         self.ran = False
 
-    @property
-    def permission(self) -> Permission:
-        return Permission.WRITE
+    permission = Permission.WRITE
 
     async def execute(self, **kwargs) -> ToolResult:
         self.ran = True

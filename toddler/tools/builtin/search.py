@@ -83,9 +83,7 @@ class Grep(BaseTool):
     #: The tree it searches is the whole of its reach — the gate places it.
     path_params = ("path",)
 
-    @property
-    def permission(self) -> Permission:
-        return Permission.READ
+    permission = Permission.READ
 
     def get_scope_paths(self, **kwargs) -> list[Path]:
         """The searched directory — the working one when ``path`` is
@@ -373,9 +371,7 @@ class Glob(BaseTool):
     #: The tree it globs is the whole of its reach — the gate places it.
     path_params = ("path",)
 
-    @property
-    def permission(self) -> Permission:
-        return Permission.READ
+    permission = Permission.READ
 
     def get_scope_paths(self, **kwargs) -> list[Path]:
         """The globbed directory — the working one when ``path`` is

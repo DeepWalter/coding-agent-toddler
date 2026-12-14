@@ -56,9 +56,7 @@ class ReadFile(BaseTool):
     #: The file it reads is the whole of its reach — the gate places it.
     path_params = ("file_path",)
 
-    @property
-    def permission(self) -> Permission:
-        return Permission.READ
+    permission = Permission.READ
 
     async def execute(
         self,
@@ -167,9 +165,7 @@ class WriteFile(BaseTool):
     #: The file it writes is the whole of its reach — the gate places it.
     path_params = ("file_path",)
 
-    @property
-    def permission(self) -> Permission:
-        return Permission.WRITE
+    permission = Permission.WRITE
 
     async def execute(
         self, file_path: str, content: str,
@@ -260,9 +256,7 @@ class EditFile(BaseTool):
     #: The file it rewrites is the whole of its reach — the gate places it.
     path_params = ("file_path",)
 
-    @property
-    def permission(self) -> Permission:
-        return Permission.WRITE
+    permission = Permission.WRITE
 
     async def execute(
         self,

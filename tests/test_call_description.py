@@ -265,9 +265,7 @@ class ProbeTool(BaseTool):
             tool_name=self.name, success=True, output=message,
         )
 
-    @property
-    def permission(self) -> Permission:
-        return Permission.READ
+    permission = Permission.READ
 
 
 class TestExecutorStrip:

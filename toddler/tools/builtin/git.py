@@ -141,9 +141,7 @@ class GitStatus(_RepoScopedTool):
         },
     }
 
-    @property
-    def permission(self) -> Permission:
-        return Permission.READ
+    permission = Permission.READ
 
     async def execute(
         self, repo_path: str | None = None,
@@ -212,9 +210,7 @@ class GitDiff(_RepoScopedTool):
         },
     }
 
-    @property
-    def permission(self) -> Permission:
-        return Permission.READ
+    permission = Permission.READ
 
     async def execute(
         self,
@@ -295,9 +291,7 @@ class GitLog(_RepoScopedTool):
         },
     }
 
-    @property
-    def permission(self) -> Permission:
-        return Permission.READ
+    permission = Permission.READ
 
     async def execute(
         self,
@@ -370,9 +364,7 @@ class GitCommit(_RepoScopedTool):
         "required": ["message"],
     }
 
-    @property
-    def permission(self) -> Permission:
-        return Permission.WRITE
+    permission = Permission.WRITE
 
     async def execute(
         self, message: str, repo_path: str | None = None,
@@ -445,9 +437,7 @@ class GitBranch(_RepoScopedTool):
     }
 
     # Dynamic: listing is READ, creating/deleting is WRITE
-    @property
-    def permission(self) -> Permission:
-        return Permission.READ
+    permission = Permission.READ
 
     def get_permission(self, **kwargs) -> Permission:
         if kwargs.get("name") or kwargs.get("delete"):

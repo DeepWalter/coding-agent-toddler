@@ -351,9 +351,7 @@ class TestAgentLoopRecordUsageIntegration:
                     success=True, output=f"Echo: {kwargs.get('message', '')}",
                 )
 
-            @property
-            def permission(self) -> Permission:
-                return Permission.READ
+            permission = Permission.READ
 
         registry = ToolRegistry()
         registry.register(EchoTool())

@@ -202,7 +202,7 @@ class BaseTool(ABC):
     - ``parameters`` (JSON Schema dict)
     - ``execute(**kwargs)`` → ToolResult
 
-    They MAY override ``permission`` (default: READ),
+    They MAY set ``permission`` (default: READ),
     ``available_modes`` (default: every mode), ``visible`` (default:
     True) and ``require_description_parameter`` (default: True); a
     tool that touches files declares them in ``path_params`` (or
@@ -248,6 +248,11 @@ class BaseTool(ABC):
     #: — overrides that method instead of declaring these.
     path_params: tuple[str, ...] = ()
 
+    #: The permission tier this tool's calls need — READ unless the tool
+    #: mutates.  A tool that classifies per call (``Shell``, reading the
+    #: command string) overrides :meth:`get_permission` instead.
+    permission: Permission = Permission.READ
+
     @abstractmethod
     async def execute(self, **kwargs) -> ToolResult:
         """Execute the tool with the given keyword arguments.
@@ -279,19 +284,15 @@ class BaseTool(ABC):
     # Permission
     # ------------------------------------------------------------------
 
-    @property
-    def permission(self) -> Permission:
-        """Default permission is READ; override for mutating tools."""
-        return Permission.READ
-
     def get_permission(self, **kwargs) -> Permission:  # noqa: ARG002
         """Resolve the effective permission for a specific invocation.
 
-        Most tools return a static ``permission``, but tools like ``Shell``
-        that need to inspect the parameters (e.g. the command string) can
-        override this method to return a dynamic permission level.
+        Most tools answer with their static ``permission`` attribute, but
+        tools like ``Shell`` that need to inspect the parameters (e.g.
+        the command string) can override this method to return a dynamic
+        permission level.
 
-        The loop's gate always calls this method (not the property
+        The loop's gate always calls this method (not the attribute
         directly) so that dynamic classification works transparently.
         """
         return self.permission

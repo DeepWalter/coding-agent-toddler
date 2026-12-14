@@ -269,10 +269,8 @@ class TodoWriteTool(BaseTool):
     #: Progress tracking belongs to execution; plan turns are read-only.
     available_modes = frozenset({AgentMode.EXECUTE})
 
-    @property
-    def permission(self) -> Permission:
-        """Bookkeeping only — never gated."""
-        return Permission.READ
+    #: Bookkeeping only — never gated.
+    permission = Permission.READ
 
     async def execute(
         self, todos: object, *,

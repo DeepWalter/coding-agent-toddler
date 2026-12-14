@@ -61,17 +61,13 @@ class _EchoTool(BaseTool):
             output=f"Echo: {kwargs.get('message', '')}",
         )
 
-    @property
-    def permission(self) -> Permission:
-        return Permission.READ
+    permission = Permission.READ
 
 
 class _WriteTool(_EchoTool):
     name = "write_stuff"
 
-    @property
-    def permission(self) -> Permission:
-        return Permission.WRITE
+    permission = Permission.WRITE
 
 
 class _UnclassifiableTool(_EchoTool):

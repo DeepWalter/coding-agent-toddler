@@ -127,11 +127,9 @@ class EnterPlanModeTool(BaseTool):
     #: around it, not a schema field.
     require_description_parameter = False
 
-    @property
-    def permission(self) -> Permission:
-        """The switch is the model's own move; the plan gate is the
-        user's decision."""
-        return Permission.READ
+    #: The switch is the model's own move; the plan gate is the user's
+    #: decision.
+    permission = Permission.READ
 
     async def execute(
         self, *, agent_state: AgentState | None = None,
@@ -206,10 +204,8 @@ class ProposePlanTool(BaseTool):
     #: the injected gating mode; this tool applies it in ``execute``.
     handles_permission_choice = True
 
-    @property
-    def permission(self) -> Permission:
-        """Input, not risk: the pause is the user's plan decision."""
-        return Permission.INTERACT
+    #: Input, not risk: the pause is the user's plan decision.
+    permission = Permission.INTERACT
 
     def _prompt_title(self, **kwargs) -> str:  # noqa: ARG002
         """The pause asks for a decision on the plan, not an approval."""

@@ -441,10 +441,8 @@ class Shell(BaseTool):
     # Permission (dynamic — based on the command string)
     # ------------------------------------------------------------------
 
-    @property
-    def permission(self) -> Permission:
-        """Static fallback: SHELL_SAFE (classification is done per-call)."""
-        return Permission.SHELL_SAFE
+    #: Static fallback: SHELL_SAFE (classification is done per-call).
+    permission = Permission.SHELL_SAFE
 
     def get_permission(self, **kwargs) -> Permission:
         command = str(kwargs.get("command", ""))

@@ -248,10 +248,8 @@ class QuestionTool(BaseTool):
     #: questions layout for it); the dock card is the live interaction.
     visible = True
 
-    @property
-    def permission(self) -> Permission:
-        """Input, not risk: the gate always pauses for an answer."""
-        return Permission.INTERACT
+    #: Input, not risk: the gate always pauses for an answer.
+    permission = Permission.INTERACT
 
     def _prompt_title(self, **kwargs) -> str:  # noqa: ARG002
         """The pause asks for answers, not an approval."""
