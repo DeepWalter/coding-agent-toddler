@@ -57,20 +57,25 @@ not declined).  The loop prepares one call at a time, so the manager's single
 `_pause` channel remains unchanged.  A backgrounded task may keep running
 while the loop opens the gate for the next call.
 
-**3. State-mutating control tools are not backgroundable.**
+**3. State-mutating control tools and fast local mutators are not
+backgroundable.**
 
-`BaseTool` gains `backgroundable: bool = True`.  The control tools that mutate
-`AgentState` or are pure interaction set it to `False`:
+`BaseTool` gains `backgroundable: bool = True`.  Tools that mutate
+`AgentState` or perform fast local mutations set it to `False`:
 
 - `EnterPlanModeTool` (`toddler/tools/builtin/plan.py:100`)
 - `ProposePlanTool` (`toddler/tools/builtin/plan.py:158`)
 - `TodoWriteTool` (`toddler/tools/builtin/todo.py:219`)
-- `QuestionTool` (`toddler/tools/builtin/question.py:163`)
+- `WriteFile` and `EditFile` (`toddler/tools/builtin/files.py`)
+- `GitCommit` and `GitBranch` (`toddler/tools/builtin/git.py`)
 
-Other tools — including shell, file writes, and git operations — stay
-backgroundable.  The user chooses explicitly; we do not add a heuristic about
-which calls may overlap.  A backgrounded mutating call can race with later
-calls, which is the consequence of the user's own action.
+Pure-interaction tools (`QuestionTool` / `ask_user`) stay backgroundable:
+while paused it cannot be detached anyway (decision 2), and after approval
+its execution is immediate.  The file and git mutators have no async tail
+to background, and concurrent mutations to one path/repo would race without
+locking.  `Shell` and read-only tools stay backgroundable; backgrounded
+shell commands can still race on file output, which is the consequence of
+the user's own action.
 
 **4. Failures and cancellation keep today's semantics.**
 
@@ -104,7 +109,7 @@ tools never get cards.
 - Add `backgroundable: bool = True` beside the other `BaseTool` class
   declarations (`visible`, `available_modes`, `permission`).
 - Override `backgroundable = False` on `TodoWriteTool`, `EnterPlanModeTool`,
-  `ProposePlanTool`, and `QuestionTool`.
+  `ProposePlanTool`, `WriteFile`, `EditFile`, `GitCommit`, and `GitBranch`.
 - Document the attribute in the `BaseTool` docstring.
 
 ### `toddler/agent/events.py`
@@ -237,10 +242,11 @@ pattern in `tests/test_agent_loop.py`:
 - **Pause interaction**: detach is rejected while a call is paused;
   after approval, the call can be backgrounded; the loop can open the next
   call's pause while the backgrounded task runs.
-- **Eligibility**: hidden/control tools (`enter_plan_mode`, `todo_write`,
-  `propose_plan`, `ask_user`), unknown ids, stale ids, and already-settled
-  calls return `False` from `background_tool_call`.  `ToolCallStart` carries
-  the right `backgroundable` value.
+- **Eligibility**: `AgentState`-mutating control tools (`enter_plan_mode`,
+  `todo_write`, `propose_plan`), file mutators (`write_file`, `edit_file`),
+  git mutators (`git_commit`, `git_branch`), unknown ids, stale ids, and
+  already-settled calls return `False` from `background_tool_call`.
+  `ToolCallStart` carries the right `backgroundable` value.
 - **Result ordering**: unequal completion order still produces tool result
   blocks in input order, with correct ids/content and effects.
 - **Cancel mid-background**: cancel the turn task while background tasks run
@@ -274,8 +280,8 @@ pattern in `tests/test_agent_loop.py`:
 
 ## Risks
 
-- **Racing mutations**: user-backgrounded writes/shell commands may overlap
-  later calls.  Explicit user action, control tools blocked from
+- **Racing mutations**: user-backgrounded shell commands may overlap later
+  calls.  Explicit user action, control tools and file mutators blocked from
   backgrounding, and documented here.
 - **Cancellation cleanup**: detached tasks must be cancelled/harvested on
   generator close and pause decline; tests cover both paths.
@@ -284,6 +290,18 @@ pattern in `tests/test_agent_loop.py`:
 - **Synchronous tool bodies**: `read_file`/file tools do blocking I/O inside
   `async def`; a backgrounded call that never yields completes immediately on
   its first scheduling turn.  Shell/grep/git are genuinely async and overlap.
+
+## TODO
+
+- [ ] **Per-path locking for mutating calls.**  Even with fast file and git
+  mutators opting out, two backgrounded calls (for example two `shell`
+  commands) can still write the same file concurrently and last-writer-wins.
+  Add an async lock table keyed by resolved workspace path, acquired for
+  calls whose permission is mutating and whose `get_scope_paths()` covers
+  those paths, held across execution and released on completion/cancellation.
+  Overlapping mutations to the same path should serialize (or reject the
+  second call) instead of racing; add tests for concurrent writes, disjoint
+  paths running in parallel, and cancellation releasing the lock.
 
 ## Verification
 
