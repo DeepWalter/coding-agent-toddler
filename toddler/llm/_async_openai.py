@@ -188,6 +188,9 @@ if _TEST == "cli":
                       every ``BaseTool`` subclass.
                     * ``"shell"`` — emit a multi-line ``shell`` tool call,
                       every command in it safe.
+                    * ``"shell2"`` — emit two ``shell`` tool calls, each
+                      sleeping over five seconds before echoing how long
+                      it slept.
                     * ``"write"`` — emit a ``write_file`` tool call that
                       writes this file's content to
                       ``~/.toddler/test_write.py``.
@@ -288,6 +291,8 @@ if _TEST == "cli":
                 return self._chunks_for_grep()
             elif content == "shell":
                 return self._chunks_for_shell()
+            elif content == "shell2":
+                return self._chunks_for_shell2()
             elif content == "write":
                 return self._chunks_for_write()
             elif content == "edit":
@@ -460,6 +465,48 @@ if _TEST == "cli":
                 ("tool_args", args),
                 ("finish", "tool_calls"),
             ]
+            return _DummyStream._materialize(blocks)
+
+        @staticmethod
+        def _chunks_for_shell2():
+            """Emit two ``shell`` tool calls that sleep over five seconds
+            each, then echo how long they slept.
+
+            Used to exercise backgrounding one running call while the
+            next call starts in the same assistant message.
+            """
+            calls = (
+                (
+                    "sleep 9 seconds then echo how long it slept",
+                    'sleep 9; echo "slept 9 seconds"',
+                ),
+                (
+                    "sleep 6 seconds then echo how long it slept",
+                    'sleep 6; echo "slept 6 seconds"',
+                ),
+            )
+            blocks: list[tuple[str, str | None]] = [
+                (
+                    "text",
+                    "I'll run two slow shell commands, one after the other "
+                    "unless one is moved to the background.\n\n",
+                ),
+            ]
+            for description, command in calls:
+                blocks.extend([
+                    ("tool_name", "shell"),
+                    (
+                        "tool_args",
+                        json.dumps(
+                            {
+                                "description": description,
+                                "command": command,
+                            },
+                            ensure_ascii=False,
+                        ),
+                    ),
+                ])
+            blocks.append(("finish", "tool_calls"))
             return _DummyStream._materialize(blocks)
 
         @staticmethod
@@ -775,6 +822,8 @@ if _TEST == "cli":
                     chunks.append(SimpleNamespace(choices=[choice], usage=None))
 
                 elif kind == "tool_name":
+                    if tool_id is not None:
+                        tool_idx += 1
                     tool_id = f"fake_{uuid.uuid4().hex[:12]}"
                     func = SimpleNamespace(name=payload, arguments=None)
                     tc = SimpleNamespace(index=tool_idx, id=tool_id, function=func)

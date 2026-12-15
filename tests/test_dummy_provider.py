@@ -79,3 +79,47 @@ def test_plan_mode_still_selects_the_entry():
 def test_an_ordinary_input_still_falls_through_to_unknown():
     """The reminder never makes an input look like a keyword."""
     assert _dispatch_with_reminder("read") == ["read_file"]
+
+
+_RESPONSE_SCRIPT = """\
+import json
+import sys
+
+from toddler.llm._async_openai import _DummyStream
+
+response = _DummyStream.response([{"role": "user", "content": sys.argv[1]}])
+calls = response.choices[0].message.tool_calls or []
+print(json.dumps([
+    {
+        "id": call.id,
+        "name": call.function.name,
+        "arguments": json.loads(call.function.arguments),
+    }
+    for call in calls
+]))
+"""
+
+
+def _folded_response(user_input: str) -> list[dict]:
+    """Fold the dummy's chunks into the non-streaming response shape."""
+    env = {**os.environ, "TEST": "cli"}
+    completed = subprocess.run(
+        [sys.executable, "-c", _RESPONSE_SCRIPT, user_input],
+        cwd=_REPO_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return json.loads(completed.stdout)
+
+
+def test_shell2_returns_two_shell_calls_that_sleep_over_five_seconds():
+    assert _dispatch_with_reminder("shell2") == ["shell", "shell"]
+    calls = _folded_response("shell2")
+    assert [call["name"] for call in calls] == ["shell", "shell"]
+    assert len({call["id"] for call in calls}) == 2
+    assert [call["arguments"]["command"] for call in calls] == [
+        'sleep 6; echo "slept 6 seconds"',
+        'sleep 7; echo "slept 7 seconds"',
+    ]
