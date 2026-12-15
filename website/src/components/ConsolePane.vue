@@ -15,11 +15,14 @@ const props = defineProps<{
   /** True while the console dock floats an ask (a tool gate, which includes
    *  a plan's approval) over the input bar. */
   askVisible: boolean
+  /** The tool id waiting at a pause, or null when nothing is paused. */
+  pausedToolId: string | null
 }>()
 const emit = defineEmits<{
   'open-file': [path: string, selection?: EditSelection]
   'open-text': [tab: Extract<TabEntry, { kind: 'text' }>]
   'open-doc': [tab: Extract<TabEntry, { kind: 'markdown' }>]
+  'background-tool': [toolId: string]
 }>()
 
 const scroller = ref<HTMLElement | null>(null)
@@ -350,9 +353,11 @@ function rowStatus(block: Block) {
       <ConsolePaneToolCard
         v-else-if="block.kind === 'tool'"
         :block="block"
+        :paused="pausedToolId === block.tool_id"
         @open-text="(tab) => emit('open-text', tab)"
         @open-doc="(tab) => emit('open-doc', tab)"
         @open-file="(path, select) => emit('open-file', path, select)"
+        @background="emit('background-tool', block.tool_id)"
       />
       <div v-else-if="block.kind === 'error'" class="stream-line error">
         ⛔ {{ block.message }}

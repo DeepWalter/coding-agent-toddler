@@ -257,6 +257,20 @@ def _parse_answers(raw: object) -> list[PromptAnswer] | None:
     return answers
 
 
+async def _cmd_background_tool(
+    websocket: WebSocket, state: WebAppState, raw: dict,
+) -> None:
+    """Detach a running tool call so the loop can start the next one.
+
+    The loop validates the id and the call's state: only a currently
+    executing, backgroundable, non-paused call accepts the signal.  A
+    rejected request leaves the card running and is reported in the ack.
+    """
+    tool_id = str(raw.get("tool_id", ""))
+    accepted = state.session_mgr.agent.background_tool_call(tool_id)
+    await websocket.send_json(_ack_frame("background_tool", accepted))
+
+
 async def _cmd_answer_tool(
     websocket: WebSocket, state: WebAppState, raw: dict,
 ) -> None:
@@ -502,6 +516,7 @@ _COMMANDS: dict[str, Callable] = {
     "turn": _cmd_turn,
     "cancel": _cmd_cancel,
     "answer_tool": _cmd_answer_tool,
+    "background_tool": _cmd_background_tool,
     "set_mode": _cmd_set_mode,
     "set_model": _cmd_set_model,
     "set_effort": _cmd_set_effort,

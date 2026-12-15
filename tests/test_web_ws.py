@@ -2722,3 +2722,93 @@ class TestModelEffortCommands:
             assert client.app.state.web.session_mgr.effort == "high"
             ws.send_json({"cmd": "cancel"})
             _wait_for(ws, "turn_cancelled")
+
+# ============================================================================
+# Background tool calls
+# ============================================================================
+
+
+class TestBackgroundTool:
+    """The background_tool command detaches a running call."""
+
+    def test_background_tool_when_idle_returns_false(self, tmp_path):
+        llm = make_mock_llm(text_response("Hi"))
+        app = _app(tmp_path, llm)
+        with TestClient(app) as client, client.websocket_connect("/ws") as ws:
+            ws.receive_json()  # hello
+            ws.send_json({
+                "cmd": "background_tool", "tool_id": "missing",
+            })
+            ack = ws.receive_json()
+            assert ack == {
+                "type": "ack",
+                "cmd": "background_tool",
+                "accepted": False,
+            }
+
+    def test_background_tool_detaches_and_loop_continues(self, tmp_path):
+        llm = make_mock_llm(
+            LLMResponse(
+                messages=[Message.assistant([
+                    MessageBlock.tool_use_block(
+                        "c1", "shell",
+                        {
+                            "command": "sleep 0.5",
+                            "working_dir": str(tmp_path),
+                            "description": "wait",
+                        },
+                    ),
+                    MessageBlock.tool_use_block(
+                        "c2", "shell",
+                        {
+                            "command": "echo second",
+                            "working_dir": str(tmp_path),
+                            "description": "echo",
+                        },
+                    ),
+                ])],
+                stop_reason="tool_use",
+                usage=TokenUsage(input_tokens=10, output_tokens=5),
+            ),
+            text_response("Done."),
+        )
+        app = _app(tmp_path, llm)
+        with TestClient(app) as client, client.websocket_connect("/ws") as ws:
+            ws.receive_json()  # hello
+            ws.send_json({"cmd": "turn", "input": "run both"})
+
+            start = _wait_for(ws, "tool_call_start")
+            assert start["tool_id"] == "c1"
+            assert start["backgroundable"] is True
+            _wait_for(ws, "agent_paused")
+
+            ws.send_json({
+                "cmd": "answer_tool", "tool_id": "c1",
+                "answers": [{"choice": 0}],
+            })
+            ws.send_json({
+                "cmd": "background_tool", "tool_id": "c1",
+            })
+
+            frames = _collect_until(ws, "agent_finished", max_frames=100)
+            acks = [
+                f for f in frames
+                if f["type"] == "ack" and f["cmd"] == "background_tool"
+            ]
+            assert acks and acks[0]["accepted"] is True
+            backgrounded = [
+                f for f in frames if f["type"] == "tool_backgrounded"
+            ]
+            assert len(backgrounded) == 1
+            assert backgrounded[0]["tool_id"] == "c1"
+            ends = [
+                f for f in frames if f["type"] == "tool_call_end"
+            ]
+            assert [f["tool_id"] for f in ends] == ["c2", "c1"]
+            assert all(f["result"]["success"] for f in ends)
+            assert ends[0]["result"]["output"].strip() == "second"
+            # The backgrounded call's end lands after the next call's.
+            types = [f["type"] for f in frames]
+            assert types.index("tool_backgrounded") < types.index(
+                "tool_call_end",
+            )

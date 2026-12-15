@@ -309,3 +309,33 @@
   letter-spacing: 0.04em;
   text-transform: uppercase;
 }
+
+/* The running card's background action: a quiet button at the end of the
+   heading, or the tag that replaces it once the call is detached. */
+.tool-call-background,
+.tool-call-background-tag {
+  flex: none;
+  margin-left: auto;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.tool-call-background {
+  padding: 1px 8px;
+  border: 1px solid var(--editor-border);
+  border-radius: 4px;
+  background: none;
+  color: var(--text-muted);
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.tool-call-background:hover {
+  color: var(--text);
+  border-color: var(--accent);
+}
+
+.tool-call-background-tag {
+  color: var(--text-subtle);
+  font-style: italic;
+}

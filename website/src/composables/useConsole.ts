@@ -160,6 +160,8 @@ function apply(s: ConsoleState, action: ConsoleAction): void {
             path_named: msg.path_named ?? null,
             path_symlink: msg.path_symlink ?? false,
             path_is_file: msg.path_is_file ?? false,
+            backgroundable: false,
+            backgrounded: false,
             result: msg.result ?? null,
             open: false,
           })
@@ -245,6 +247,8 @@ function apply(s: ConsoleState, action: ConsoleAction): void {
           path_named: null,
           path_symlink: false,
           path_is_file: false,
+          backgroundable: false,
+          backgrounded: false,
           result: null,
           open: true,
         })
@@ -269,6 +273,7 @@ function apply(s: ConsoleState, action: ConsoleAction): void {
         existing.path_named = action.path_named
         existing.path_symlink = action.path_symlink
         existing.path_is_file = action.path_is_file
+        existing.backgroundable = action.backgroundable
       } else {
         push(s, {
           kind: 'tool',
@@ -280,10 +285,17 @@ function apply(s: ConsoleState, action: ConsoleAction): void {
           path_named: action.path_named,
           path_symlink: action.path_symlink,
           path_is_file: action.path_is_file,
+          backgroundable: action.backgroundable,
+          backgrounded: false,
           result: null,
           open: true,
         })
       }
+      break
+    }
+    case 'tool_backgrounded': {
+      const block = findTool(s, action.tool_id, { open: true })
+      if (block) block.backgrounded = true
       break
     }
     case 'tool_call_end': {
@@ -483,6 +495,13 @@ export function useConsole(send: (cmd: Command) => void) {
     send({ cmd: 'answer_tool', tool_id: toolId, answers })
   }
 
+  /** Detach a running tool call so the loop can start the next one.  The
+   *  server validates the call's state; the tool_backgrounded frame marks
+   *  the card once the detach lands. */
+  function backgroundTool(toolId: string) {
+    send({ cmd: 'background_tool', tool_id: toolId })
+  }
+
   function setMode(mode: Mode) {
     // Optimistic — the server's session_info broadcast confirms it.
     applyFrame({ type: 'local_mode', mode })
@@ -546,6 +565,7 @@ export function useConsole(send: (cmd: Command) => void) {
     sendCompact,
     cancelTurn,
     answerTool,
+    backgroundTool,
     setMode,
     setModel,
     setEffort,

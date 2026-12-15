@@ -24,6 +24,7 @@ from toddler.agent.events import (
     ReasoningDelta,
     RecoverableAgentError,
     TodoUpdate,
+    ToolBackgrounded,
     ToolCallEnd,
     ToolCallStart,
     ToolUseStart,
@@ -261,17 +262,26 @@ def serialize_event(event: AgentEvent, root: Path) -> dict | None:  # noqa: C901
             tool_id=tool_id,
             tool_name=tool_name,
             input=input,
+            backgroundable=backgroundable,
         ):
             return {
                 "type": "tool_call_start",
                 "tool_id": tool_id,
                 "tool_name": tool_name,
                 "input": input,
+                "backgroundable": backgroundable,
                 # The loop hands the call over with its input already
                 # complete, and this frame is yielded before any permission
                 # gate — so the card names the file (and marks it external)
                 # while the call is still waiting to run.
                 **tool_card_paths(root, input),
+            }
+
+        case ToolBackgrounded(tool_id=tool_id, tool_name=tool_name):
+            return {
+                "type": "tool_backgrounded",
+                "tool_id": tool_id,
+                "tool_name": tool_name,
             }
 
         case ToolCallEnd(

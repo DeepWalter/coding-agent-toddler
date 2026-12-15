@@ -224,11 +224,21 @@ export type Frame =
       tool_id: string
       tool_name: string
       input: Record<string, unknown>
+      /** Whether the call may be detached to run in the background. */
+      backgroundable: boolean
       path: string | null
       path_abs: string | null
       path_named: string | null
       path_symlink: boolean
       path_is_file: boolean
+    }
+  | {
+      /** A running call was detached; it keeps running in the background
+       *  while the loop moves on to the next call in the same message.
+       *  Its tool_call_end arrives when it finishes. */
+      type: 'tool_backgrounded'
+      tool_id: string
+      tool_name: string
     }
   | {
       type: 'tool_call_end'
@@ -299,6 +309,7 @@ export type Command =
   | { cmd: 'turn'; input: string; force_plan?: boolean }
   | { cmd: 'cancel' }
   | { cmd: 'answer_tool'; tool_id: string; answers: PromptAnswer[] | null }
+  | { cmd: 'background_tool'; tool_id: string }
   | { cmd: 'set_mode'; mode: Mode }
   | { cmd: 'set_model'; slot: string }
   | { cmd: 'set_effort'; tier: string }
@@ -346,6 +357,10 @@ export type Block =
       path_named: string | null
       path_symlink: boolean
       path_is_file: boolean
+      /** Whether this call may be moved to the background while it runs. */
+      backgroundable: boolean
+      /** True once the user detached this running call to the background. */
+      backgrounded: boolean
       result: ToolResult | null
       open: boolean
     }

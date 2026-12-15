@@ -16,15 +16,32 @@ import ConsolePaneToolCardRow from './ConsolePaneToolCardRow.vue'
 import ExternalTag from './ExternalTag.vue'
 import SymlinkTag from './SymlinkTag.vue'
 
-const props = defineProps<{ block: Extract<Block, { kind: 'tool' }> }>()
+const props = withDefaults(
+  defineProps<{
+    block: Extract<Block, { kind: 'tool' }>
+    /** True while this call waits at a permission/question gate. */
+    paused?: boolean
+  }>(),
+  { paused: false },
+)
 const emit = defineEmits<{
   'open-text': [tab: Extract<TabEntry, { kind: 'text' }>]
   'open-doc': [tab: Extract<TabEntry, { kind: 'markdown' }>]
   'open-file': [path: string, selection?: EditSelection]
+  'background': []
 }>()
 
 const card = computed(() => toolCard(props.block))
 const state = computed(() => blockStatus(props.block))
+const canBackground = computed(
+  () => props.block.open
+    && props.block.backgroundable
+    && !props.block.backgrounded
+    && !props.paused,
+)
+const showBackgrounded = computed(
+  () => props.block.open && props.block.backgrounded,
+)
 
 /** The title's second slot, flattened: the file this call is about, or an
  *  empty one to fall through to the call's own description.  A shape rather
@@ -109,6 +126,17 @@ function openPath() {
            is never read as the only file of that name. -->
       <SymlinkTag v-if="path.symlink" :resolved="path.resolved" />
       <ExternalTag v-if="path.external" />
+      <button
+        v-if="canBackground"
+        type="button"
+        class="tool-call-background"
+        title="Let this call keep running while the next call starts"
+        @click="emit('background')"
+      >Run in background</button>
+      <span
+        v-else-if="showBackgrounded"
+        class="tool-call-background-tag"
+      >in background</span>
     </div>
     <!-- A read can be its title alone: the file opens in the editor, so a
          row of its content here would be a worse copy of the pane beside it.

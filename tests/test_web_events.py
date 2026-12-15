@@ -14,6 +14,7 @@ from toddler.agent.events import (
     ReasoningDelta,
     RecoverableAgentError,
     TodoUpdate,
+    ToolBackgrounded,
     ToolCallEnd,
     ToolCallStart,
     ToolUseStart,
@@ -91,6 +92,7 @@ class TestSerializeEvent:
             "tool_id": "t1",
             "tool_name": "read_file",
             "input": {"path": "a.py"},
+            "backgroundable": True,
             # ``path`` is not the parameter this card reads; the call names
             # no file, and the card says so from the start.
             "path": None,
@@ -98,6 +100,28 @@ class TestSerializeEvent:
             "path_named": None,
             "path_symlink": False,
             "path_is_file": False,
+        }
+
+    def test_tool_call_start_carries_backgroundable(self):
+        frame = serialize_event(ToolCallStart(
+            tool_id="t1", tool_name="todo_write",
+            input={"todos": []}, backgroundable=False,
+        ), ROOT)
+        # Hidden tools are filtered; use a visible control tool instead.
+        assert frame is None
+        frame = serialize_event(ToolCallStart(
+            tool_id="t1", tool_name="enter_plan_mode",
+            input={}, backgroundable=False,
+        ), ROOT)
+        assert frame["backgroundable"] is False
+
+    def test_tool_backgrounded(self):
+        assert serialize_event(ToolBackgrounded(
+            tool_id="t1", tool_name="shell",
+        ), ROOT) == {
+            "type": "tool_backgrounded",
+            "tool_id": "t1",
+            "tool_name": "shell",
         }
 
     def test_tool_call_start_names_the_file_before_the_gate(self):

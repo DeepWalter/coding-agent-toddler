@@ -29,6 +29,7 @@ const {
   sendCompact,
   cancelTurn,
   answerTool,
+  backgroundTool,
   setMode,
   setModel,
   setEffort,
@@ -964,9 +965,11 @@ function onDividerUp(event: PointerEvent) {
           <ConsolePane
             :blocks="state.blocks"
             :ask-visible="askVisible"
+            :paused-tool-id="state.paused?.tool_id ?? null"
             @open-file="openFile"
             @open-text="openText"
             @open-doc="openDoc"
+            @background-tool="backgroundTool"
           />
         </div>
         <!-- One floating card occupies the bottom slot: the tool gate (a
