@@ -211,7 +211,7 @@ export type Frame =
       /** The provider phase — the model began emitting a tool call.  Its
        *  name is the whole payload: the arguments are still arriving as
        *  fragments, none of which parses (a JSON object has no valid
-       *  prefixes), so the card this frame opens is a skeleton. */
+       *  prefixes), so the card is drawn later, from tool_call_start. */
       type: 'tool_use_start'
       tool_id: string
       tool_name: string

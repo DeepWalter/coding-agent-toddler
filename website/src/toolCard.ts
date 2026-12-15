@@ -322,8 +322,7 @@ export function toolCard(block: ToolBlock): ToolCard {
     // too old to send it.  The title prints the basename either way.  It
     // arrives with the execution `tool_call_start` frame, before the tool
     // runs and before any permission gate, so a card in flight already
-    // names its file (and wears the external marker); the provider-phase
-    // skeleton has no input at all yet, so its title is the bare tool name.
+    // names its file (and wears the external marker).
     //
     // Whether that name is a control is the server's answer too, and the
     // only question here it cannot be asked twice: there is a file at the

@@ -229,30 +229,11 @@ function apply(s: ConsoleState, action: ConsoleAction): void {
       // The provider phase begins — the thought that requested the call is
       // over, and so is the text above it: content only ever merges into
       // the last block (content_delta below), so an answer with a card
-      // after it can never grow again.  Upsert by tool_id so a repeated
-      // start (or the execution phase's frame, below) lands on one card.
+      // after it can never grow again.  No card is drawn yet: the call's
+      // card opens when execution starts (tool_call_start), so calls in
+      // one message appear one by one instead of as empty skeletons.
       closeThinking(s)
       closeAssistant(s)
-      const existing = findTool(s, action.tool_id, { open: true })
-      if (!existing) {
-        // Identity only: no arguments exist yet — a JSON object has no
-        // fragment that parses — and nothing has resolved.
-        push(s, {
-          kind: 'tool',
-          tool_id: action.tool_id,
-          tool_name: action.tool_name,
-          input: {},
-          path: null,
-          path_abs: null,
-          path_named: null,
-          path_symlink: false,
-          path_is_file: false,
-          backgroundable: false,
-          backgrounded: false,
-          result: null,
-          open: true,
-        })
-      }
       break
     }
     case 'tool_call_start': {
