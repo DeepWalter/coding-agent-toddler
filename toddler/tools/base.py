@@ -204,9 +204,10 @@ class BaseTool(ABC):
 
     They MAY set ``permission`` (default: READ),
     ``available_modes`` (default: every mode), ``visible`` (default:
-    True) and ``require_description_parameter`` (default: True); a
-    tool that touches files declares them in ``path_params`` (or
-    overrides ``get_scope_paths``) so the gate can place the call.
+    True), ``backgroundable`` (default: True) and
+    ``require_description_parameter`` (default: True); a tool that
+    touches files declares them in ``path_params`` (or overrides
+    ``get_scope_paths``) so the gate can place the call.
     """
 
     name: str
@@ -245,6 +246,17 @@ class BaseTool(ABC):
     #: mutates.  A tool that classifies per call (``Shell``, reading the
     #: command string) overrides :meth:`get_permission` instead.
     permission: Permission = Permission.READ
+
+    #: Whether a running call may be moved to the background while it
+    #: executes, letting the loop continue with the next call in the same
+    #: assistant message.  Only currently executing calls are eligible:
+    #: a call waiting at a permission or question gate cannot be detached,
+    #: so pure-interaction tools keep the default.  Control tools that
+    #: mutate ``AgentState`` set this ``False`` so their ordering cannot
+    #: race with later calls; fast local mutators (file writes, git
+    #: commit/branch) opt out too, since they have no async tail and
+    #: concurrent mutations to one path/repo would race.
+    backgroundable: bool = True
 
     @abstractmethod
     async def execute(self, **kwargs) -> ToolResult:

@@ -88,6 +88,8 @@ class ToolCallStart(AgentEvent):
     tool_id: str
     tool_name: str
     input: dict
+    #: Whether the call may be moved to the background while running.
+    backgroundable: bool = True
 
 
 @dataclass
@@ -98,6 +100,20 @@ class ToolCallEnd(AgentEvent):
     tool_name: str
     input: dict
     result: ToolResult | None = None
+
+
+@dataclass
+class ToolBackgrounded(AgentEvent):
+    """A running call was detached to continue in the background.
+
+    The call's execution task keeps running; the loop moves on to the next
+    call in the same assistant message.  Its ``ToolCallEnd`` arrives when
+    the task eventually finishes, and the result is collected before the
+    next LLM request.
+    """
+
+    tool_id: str
+    tool_name: str
 
 
 # ---------------------------------------------------------------------------

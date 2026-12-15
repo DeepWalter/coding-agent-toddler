@@ -130,6 +130,7 @@ class EnterPlanModeTool(BaseTool):
     #: The switch is the model's own move; the plan gate is the user's
     #: decision.
     permission = Permission.READ
+    backgroundable = False
 
     async def execute(
         self, *, agent_state: AgentState | None = None,
@@ -202,6 +203,7 @@ class ProposePlanTool(BaseTool):
 
     #: Input, not risk: the pause is the user's plan decision.
     permission = Permission.INTERACT
+    backgroundable = False
 
     def _prompt_title(self, **kwargs) -> str:  # noqa: ARG002
         """The pause asks for a decision on the plan, not an approval."""

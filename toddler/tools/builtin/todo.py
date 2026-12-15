@@ -271,6 +271,7 @@ class TodoWriteTool(BaseTool):
 
     #: Bookkeeping only — never gated.
     permission = Permission.READ
+    backgroundable = False
 
     async def execute(
         self, todos: object, *,

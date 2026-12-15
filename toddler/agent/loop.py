@@ -17,7 +17,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import AsyncIterator, Callable
-from contextlib import aclosing
+from contextlib import aclosing, suppress
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -29,6 +29,7 @@ from toddler.agent.events import (
     ConversationTitle,
     RecoverableAgentError,
     TodoUpdate,
+    ToolBackgrounded,
     ToolCallEnd,
     ToolCallStart,
 )
@@ -39,9 +40,15 @@ from toddler.config.models import TurnConfig
 from toddler.llm import Message, MessageBlock, TokenUsage
 from toddler.tools.base import AgentMode, ToolCall, ToolResult
 from toddler.tools.builtin.todo import TodoItem
-from toddler.tools.manager import CallEffect, PausedCall, ToolManager
+from toddler.tools.manager import (
+    CallEffect,
+    ImmediateCall,
+    PausedCall,
+    PreparedCall,
+    ToolManager,
+)
 from toddler.tools.policy import PermissionMode
-from toddler.tools.prompts import PromptAnswer
+from toddler.tools.prompts import AnswerVerdict, PromptAnswer
 
 if TYPE_CHECKING:
     from toddler.agent.handler import BaseHandler
@@ -72,6 +79,36 @@ def _extract_tool_calls(msg: Message) -> list[ToolCall]:
     return calls
 
 
+#: The failed result every call skipped by a cancelled turn receives.
+_SKIPPED_CANCELLED_ERROR = "Not executed: the user cancelled the turn."
+
+
+def _result_block(call: ToolCall, result: ToolResult) -> MessageBlock:
+    """Build the tool-result block fed back to the LLM for *call*."""
+    output_text = (
+        result.output
+        if result.success
+        else result.error or "Unknown error"
+    )
+    return MessageBlock.tool_result_block(
+        call.tool_id,
+        output_text,
+        is_error=not result.success,
+        metadata=result.metadata,
+    )
+
+
+def _skipped_result(call: ToolCall) -> ToolResult:
+    """The result a call gets when the turn was cancelled before it ran."""
+    return ToolResult(
+        tool_id=call.tool_id,
+        tool_name=call.tool_name,
+        success=False,
+        output="",
+        error=_SKIPPED_CANCELLED_ERROR,
+    )
+
+
 # ---------------------------------------------------------------------------
 # AgentLoop
 # ---------------------------------------------------------------------------
@@ -99,6 +136,19 @@ class _BatchOutcome:
         return bool(self.effects) and all(
             effect is CallEffect.DENIED for effect in self.effects
         )
+
+
+@dataclass(eq=False)
+class _RunningCall:
+    """One call in flight: its execution task and its detach signal."""
+
+    index: int
+    call: ToolCall
+    prepared: PreparedCall
+    task: asyncio.Task[tuple[ToolResult, CallEffect]]
+    detach: asyncio.Event
+    backgroundable: bool
+    backgrounded: bool = False
 
 
 class AgentLoop:
@@ -154,6 +204,12 @@ class AgentLoop:
         # and the request reminder.  Mode and gating persist across runs;
         # todos and the plan-entry count are reset by every run.
         self._state = AgentState()
+
+        # Calls in the current assistant message that may still be moved
+        # to the background, keyed by tool_id.  Filled while a batch
+        # executes and cleared when the batch ends; background_tool_call
+        # reads it from the front-end's control task.
+        self._active_calls: dict[str, _RunningCall] = {}
 
     # ==================================================================
     # Public API
@@ -476,6 +532,39 @@ class AgentLoop:
         """
         return self._tools.answer_call(tool_id, answers)
 
+    def background_tool_call(self, tool_id: str) -> bool:
+        """Move a running call to the background, freeing the loop.
+
+        Returns ``True`` when *tool_id* names a call that is currently
+        executing and may be detached: its tool is backgroundable, it is
+        not already backgrounded or finished, and it is not waiting at an
+        unsettled or declined pause.  ``False`` for a stale, unknown,
+        paused, finished, or non-backgroundable call.  The call keeps
+        running in its task; the loop proceeds to the next call in the
+        same assistant message and still collects this result before the
+        next LLM request.
+        """
+        handle = self._active_calls.get(tool_id)
+        if handle is None:
+            return False
+        if (
+            handle.backgrounded
+            or handle.detach.is_set()
+            or not handle.backgroundable
+            or handle.task.done()
+        ):
+            return False
+        if isinstance(handle.prepared, PausedCall):
+            pending = handle.prepared.pause
+            if (
+                not pending.settled
+                or pending.declined
+                or pending.meaning is not AnswerVerdict.GRANTED
+            ):
+                return False
+        handle.detach.set()
+        return True
+
     # ==================================================================
     # LLM calling helpers
     # ==================================================================
@@ -527,8 +616,9 @@ class AgentLoop:
 
         Yields :class:`ToolCallStart` (input already complete — the call
         left the provider phase whole), :class:`AgentPaused` (an
-        approve/deny card or an ask-user prompt), :class:`ToolCallEnd`
-        for each call, and a :class:`TodoUpdate` after any call whose
+        approve/deny card or an ask-user prompt), :class:`ToolBackgrounded`
+        when the user detaches a running call, :class:`ToolCallEnd` for
+        each call, and a :class:`TodoUpdate` after any call whose
         execution changed the live todo list.  The manager prepares each
         call — availability, decision, prompt, and answer channel — and
         finishes it once the answer is in, producing the call's result
@@ -537,6 +627,13 @@ class AgentLoop:
         for each completed call — the caller then feeds them back to the
         LLM — and records each call's effect on *batch* for the caller's
         stop decision.
+
+        Every call cleared to execute runs in its own task.  Normally the
+        loop waits for it; when the user requests backgrounding for it,
+        the task keeps running in a pending set while the loop moves on to
+        the next call in the same assistant message.  All results are
+        joined before this method returns and stored in input-order slots,
+        so the LLM history is byte-identical to a sequential run.
 
         Availability is evaluated per call against the loop's live
         state: an ``enter_plan_mode`` that succeeded earlier in this
@@ -547,108 +644,252 @@ class AgentLoop:
         not asked about or executed, but each still gets a
         :class:`ToolCallEnd` and a tool-result block, because the next
         request must answer every ``tool_call_id`` the assistant message
-        carried.
+        carried.  Backgrounded calls still in flight are cancelled and
+        answered the same way; completed ones keep their real results.
         """
         tool_result_blocks.clear()
         batch.effects.clear()
 
-        for index, call in enumerate(tool_calls):
-            yield ToolCallStart(
-                tool_id=call.tool_id,
-                tool_name=call.tool_name,
-                input=call.parameters,
-            )
+        slots: list[MessageBlock | None] = [None] * len(tool_calls)
+        effects: list[CallEffect | None] = [None] * len(tool_calls)
+        pending: set[_RunningCall] = set()
+        unfinished: set[_RunningCall] = set()
+        prepared_calls: list[PreparedCall] = []
+        cancelled_tasks: list[asyncio.Task] = []
+        active = self._active_calls
+        active.clear()
 
-            # --- prepare / pause / execute ---
-            # Every call reaches the same gate.  Preparation resolves the
-            # call up to the point where it may need the user and opens
-            # the answer channel before the pause is yielded, so an
-            # answer that arrives immediately has somewhere to land.  A
-            # call refused or invalid at that point never pauses; a
-            # paused one is answered between the two phases, and the
-            # manager produces the result and effect either way.
-            prepared = self._tools.prepare_call(call, self._state)
-            try:
+        def emit_finished(
+            handle: _RunningCall,
+            result: ToolResult,
+            effect: CallEffect | None,
+        ) -> list[AgentEvent]:
+            """Record *handle*'s result and return its completion events."""
+            slots[handle.index] = _result_block(handle.call, result)
+            if effect is not None:
+                effects[handle.index] = effect
+            unfinished.discard(handle)
+            pending.discard(handle)
+            if active.get(handle.call.tool_id) is handle:
+                active.pop(handle.call.tool_id, None)
+            events: list[AgentEvent] = [
+                ToolCallEnd(
+                    tool_id=handle.call.tool_id,
+                    tool_name=handle.call.tool_name,
+                    input=handle.call.parameters,
+                    result=result,
+                )
+            ]
+            todo_update = self._state.todos.take_update()
+            if todo_update is not None:
+                events.append(TodoUpdate(items=todo_update))
+            return events
+
+        def finish_skipped(
+            index: int, call: ToolCall,
+        ) -> list[AgentEvent]:
+            """Answer a call that never started because the turn ended."""
+            result = _skipped_result(call)
+            slots[index] = _result_block(call, result)
+            return [
+                ToolCallEnd(
+                    tool_id=call.tool_id,
+                    tool_name=call.tool_name,
+                    input=call.parameters,
+                    result=result,
+                )
+            ]
+
+        def cancel_remaining(
+            current_index: int, current_call: ToolCall,
+        ) -> list[AgentEvent]:
+            """Handle a declined pause: cancel background work, skip the rest."""
+            batch.cancelled = True
+            batch.cancelled_tool_id = current_call.tool_id
+            batch.cancelled_tool_name = current_call.tool_name
+            events: list[AgentEvent] = []
+            # Backgrounded calls from earlier in the message: keep real
+            # results that already landed; cancel the rest and answer
+            # them as skipped.
+            for handle in sorted(pending, key=lambda h: h.index):
+                if handle.task.done() and not handle.task.cancelled():
+                    try:
+                        result, effect = handle.task.result()
+                    except Exception:
+                        pass
+                    else:
+                        events.extend(
+                            emit_finished(handle, result, effect)
+                        )
+                        continue
+                if not handle.task.done():
+                    handle.task.cancel()
+                    cancelled_tasks.append(handle.task)
+                events.extend(
+                    emit_finished(handle, _skipped_result(handle.call), None)
+                )
+            # Calls after the declined one never started.
+            for skipped_index in range(current_index + 1, len(tool_calls)):
+                events.extend(
+                    finish_skipped(
+                        skipped_index, tool_calls[skipped_index],
+                    )
+                )
+            return events
+
+        try:
+            for index, call in enumerate(tool_calls):
+                tool = self._tools.get(call.tool_name)
+                backgroundable = bool(
+                    tool is not None and tool.backgroundable
+                )
+                yield ToolCallStart(
+                    tool_id=call.tool_id,
+                    tool_name=call.tool_name,
+                    input=call.parameters,
+                    backgroundable=backgroundable,
+                )
+
+                prepared = self._tools.prepare_call(call, self._state)
+                prepared_calls.append(prepared)
+
+                if isinstance(prepared, ImmediateCall):
+                    slots[index] = _result_block(call, prepared.result)
+                    effects[index] = prepared.effect
+                    yield ToolCallEnd(
+                        tool_id=call.tool_id,
+                        tool_name=call.tool_name,
+                        input=call.parameters,
+                        result=prepared.result,
+                    )
+                    todo_update = self._state.todos.take_update()
+                    if todo_update is not None:
+                        yield TodoUpdate(items=todo_update)
+                    continue
+
                 if isinstance(prepared, PausedCall):
                     yield AgentPaused(
                         prompt=prepared.prompt,
                         tool_id=call.tool_id,
                     )
-                result, effect = await self._tools.finish_call(
-                    prepared, state=self._state,
+
+                task = asyncio.create_task(
+                    self._tools.finish_call(prepared, state=self._state)
                 )
-            finally:
-                # A generator closed at the yield never reaches
-                # finish_call; release the channel here.  The manager's
-                # identity check keeps a late close from dropping a
-                # newer pause.
+                handle = _RunningCall(
+                    index=index,
+                    call=call,
+                    prepared=prepared,
+                    task=task,
+                    detach=asyncio.Event(),
+                    backgroundable=backgroundable,
+                )
+                active[call.tool_id] = handle
+                unfinished.add(handle)
+
+                detach_wait = asyncio.create_task(handle.detach.wait())
+                try:
+                    while True:
+                        if task.done():
+                            result, effect = task.result()
+                            for event in emit_finished(
+                                handle, result, effect,
+                            ):
+                                yield event
+                            if effect is CallEffect.CANCELLED:
+                                for event in cancel_remaining(index, call):
+                                    yield event
+                                return
+                            break
+
+                        waiters: set[asyncio.Task] = {
+                            task, detach_wait,
+                        }
+                        waiters.update(p.task for p in pending)
+                        done, _ = await asyncio.wait(
+                            waiters, return_when=asyncio.FIRST_COMPLETED,
+                        )
+
+                        for finished in sorted(
+                            [p for p in pending if p.task in done],
+                            key=lambda h: h.index,
+                        ):
+                            p_result, p_effect = finished.task.result()
+                            for event in emit_finished(
+                                finished, p_result, p_effect,
+                            ):
+                                yield event
+
+                        if task in done:
+                            result, effect = task.result()
+                            for event in emit_finished(
+                                handle, result, effect,
+                            ):
+                                yield event
+                            if effect is CallEffect.CANCELLED:
+                                for event in cancel_remaining(index, call):
+                                    yield event
+                                return
+                            break
+
+                        if handle.detach.is_set():
+                            handle.backgrounded = True
+                            if active.get(call.tool_id) is handle:
+                                active.pop(call.tool_id, None)
+                            pending.add(handle)
+                            yield ToolBackgrounded(
+                                tool_id=call.tool_id,
+                                tool_name=call.tool_name,
+                            )
+                            break
+                finally:
+                    detach_wait.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await detach_wait
+
+            # Join every backgrounded task; each one's real result still
+            # lands before the next LLM request.
+            while pending:
+                done, _ = await asyncio.wait(
+                    {p.task for p in pending},
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                for finished in sorted(
+                    [p for p in pending if p.task in done],
+                    key=lambda h: h.index,
+                ):
+                    result, effect = finished.task.result()
+                    for event in emit_finished(finished, result, effect):
+                        yield event
+        finally:
+            for handle in list(unfinished):
+                if not handle.task.done():
+                    handle.task.cancel()
+                    cancelled_tasks.append(handle.task)
+                elif not handle.task.cancelled():
+                    try:
+                        result, effect = handle.task.result()
+                    except BaseException:
+                        pass
+                    else:
+                        if slots[handle.index] is None:
+                            slots[handle.index] = _result_block(
+                                handle.call, result,
+                            )
+                            effects[handle.index] = effect
+            unfinished.clear()
+            pending.clear()
+            for prepared in prepared_calls:
                 self._tools.abandon_call(prepared)
+            active.clear()
+            if cancelled_tasks:
+                await asyncio.gather(
+                    *cancelled_tasks, return_exceptions=True,
+                )
 
-            yield ToolCallEnd(
-                tool_id=call.tool_id,
-                tool_name=call.tool_name,
-                input=call.parameters,
-                result=result,
+            tool_result_blocks.extend(
+                block for block in slots if block is not None
             )
-
-            # The todo list reaches the front-end as its own frame: the
-            # tool changed the live state, and this is the one place the
-            # loop knows the call is done.  ``take_update`` answers only
-            # when the content changed, so no duplicate frames.
-            todo_update = self._state.todos.take_update()
-            if todo_update is not None:
-                yield TodoUpdate(items=todo_update)
-
-            # Build tool_result block for the LLM — errors are marked with
-            # ``is_error=True`` so the model knows to adapt rather than
-            # retry the same failing call.
-            output_text = (
-                result.output
-                if result.success
-                else result.error or "Unknown error"
+            batch.effects.extend(
+                effect for effect in effects if effect is not None
             )
-            tool_result_blocks.append(
-                MessageBlock.tool_result_block(
-                    call.tool_id,
-                    output_text,
-                    is_error=not result.success,
-                    metadata=result.metadata,
-                )
-            )
-            batch.effects.append(effect)
-
-            if effect is not CallEffect.CANCELLED:
-                continue
-
-            # The user cancelled this pause: nothing after it runs.  The
-            # skipped calls still need results and end events — the
-            # assistant message named them, and the streaming front-end
-            # already opened a row for each at the provider phase.
-            batch.cancelled = True
-            batch.cancelled_tool_id = call.tool_id
-            batch.cancelled_tool_name = call.tool_name
-            for skipped in tool_calls[index + 1:]:
-                skipped_error = (
-                    "Not executed: the user cancelled the turn."
-                )
-                skipped_result = ToolResult(
-                    tool_id=skipped.tool_id,
-                    tool_name=skipped.tool_name,
-                    success=False,
-                    output="",
-                    error=skipped_error,
-                )
-                yield ToolCallEnd(
-                    tool_id=skipped.tool_id,
-                    tool_name=skipped.tool_name,
-                    input=skipped.parameters,
-                    result=skipped_result,
-                )
-                tool_result_blocks.append(
-                    MessageBlock.tool_result_block(
-                        skipped.tool_id,
-                        skipped_error,
-                        is_error=True,
-                    )
-                )
-            return

@@ -366,6 +366,9 @@ class GitCommit(_RepoScopedTool):
 
     permission = Permission.WRITE
 
+    #: Fast repo mutation; no async tail worth backgrounding.
+    backgroundable = False
+
     async def execute(
         self, message: str, repo_path: str | None = None,
         *, agent_state: AgentState | None = None,
@@ -438,6 +441,9 @@ class GitBranch(_RepoScopedTool):
 
     # Dynamic: listing is READ, creating/deleting is WRITE
     permission = Permission.READ
+
+    #: Creating/deleting branches mutates the repo; listing is instant.
+    backgroundable = False
 
     def get_permission(self, **kwargs) -> Permission:
         if kwargs.get("name") or kwargs.get("delete"):

@@ -167,6 +167,10 @@ class WriteFile(BaseTool):
 
     permission = Permission.WRITE
 
+    #: Synchronous and instant; concurrent background writes to the same
+    #: file would race without locking.
+    backgroundable = False
+
     async def execute(
         self, file_path: str, content: str,
         *, agent_state: AgentState | None = None,
@@ -257,6 +261,10 @@ class EditFile(BaseTool):
     path_params = ("file_path",)
 
     permission = Permission.WRITE
+
+    #: Synchronous and instant; concurrent background edits to the same
+    #: file would race without locking.
+    backgroundable = False
 
     async def execute(
         self,
