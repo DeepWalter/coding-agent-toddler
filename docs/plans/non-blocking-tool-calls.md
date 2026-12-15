@@ -102,7 +102,7 @@ existing `ToolCallEnd` settles it normally when the task eventually finishes.
 No CLI change is needed; the CLI's event loop ignores the new event and hidden
 tools never get cards.
 
-## Phase 1 — Tool declaration and loop scheduler
+## Phase 1 — Tool declaration and loop scheduler ✅
 
 ### `toddler/tools/base.py` and control tools
 
@@ -171,7 +171,7 @@ are all `DirectCall` or post-gate executions that only call the stateless
 permission/execution paths, and the pause channel remains touched by one
 call at a time.
 
-## Phase 2 — Web protocol and tool-card button
+## Phase 2 — Web protocol and tool-card button ✅
 
 ### `toddler/web/events.py`
 
@@ -210,10 +210,10 @@ call at a time.
 ### `website/src/components/ConsolePaneToolCard.vue` / wiring
 
 - Emit a `background` event from the card; show a **Run in background**
-  button in the card heading only when:
+  button just outside the card box at its bottom left only when:
   - `block.open && block.backgroundable && !block.backgrounded`, and
   - the card is not waiting at a pause (`state.paused?.tool_id !== tool_id`).
-- After `backgrounded`, show a small "in background" tag in the heading
+- After `backgrounded`, show a small "in background" tag at the same spot
   instead of the button; the row spinner keeps running until `ToolCallEnd`.
 - Forward the event through `ConsolePane.vue` and `App.vue` to
   `useConsole.backgroundTool` (mirroring how `open-file` / `answerTool` are
@@ -222,7 +222,7 @@ call at a time.
   `website/src/assets/styles/components/console-pane-tool-card.css`; no new
   layout structure.
 
-## Phase 3 — Tests
+## Phase 3 — Tests ✅
 
 ### `tests/test_background_tool_calls.py`
 
