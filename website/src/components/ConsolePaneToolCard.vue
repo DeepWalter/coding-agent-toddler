@@ -126,17 +126,6 @@ function openPath() {
            is never read as the only file of that name. -->
       <SymlinkTag v-if="path.symlink" :resolved="path.resolved" />
       <ExternalTag v-if="path.external" />
-      <button
-        v-if="canBackground"
-        type="button"
-        class="tool-call-background"
-        title="Let this call keep running while the next call starts"
-        @click="emit('background')"
-      >Run in background</button>
-      <span
-        v-else-if="showBackgrounded"
-        class="tool-call-background-tag"
-      >in background</span>
     </div>
     <!-- A read can be its title alone: the file opens in the editor, so a
          row of its content here would be a worse copy of the pane beside it.
@@ -164,6 +153,22 @@ function openPath() {
         :row="row"
         @open="open(row)"
       />
+    </div>
+    <div
+      v-if="canBackground || showBackgrounded"
+      class="tool-call-footer"
+    >
+      <button
+        v-if="canBackground"
+        type="button"
+        class="tool-call-background"
+        title="Let this call keep running while the next call starts"
+        @click="emit('background')"
+      >Run in background</button>
+      <span
+        v-else
+        class="tool-call-background-tag"
+      >in background</span>
     </div>
   </div>
 </template>

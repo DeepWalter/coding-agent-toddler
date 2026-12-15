@@ -310,12 +310,16 @@
   text-transform: uppercase;
 }
 
-/* The running card's background action: a quiet button at the end of the
-   heading, or the tag that replaces it once the call is detached. */
+/* The running card's background action sits just outside the box, at the
+   bottom left of the call, or becomes a tag once the call is detached. */
+.tool-call-footer {
+  display: flex;
+  justify-content: flex-start;
+  margin-top: 4px;
+}
+
 .tool-call-background,
 .tool-call-background-tag {
-  flex: none;
-  margin-left: auto;
   font-size: 11px;
   white-space: nowrap;
 }
