@@ -265,6 +265,147 @@ pattern in `tests/test_agent_loop.py`:
 - Existing loop/manager/renderer tests must pass unchanged; sequential event
   order and result history are identical when no detach occurs.
 
+## Phase 4 — Per-path mutation locks (planned)
+
+This closes the remaining TODO.  Even with fast file and git mutators
+opting out of backgrounding, two mutating calls can still execute at the
+same time: for example a backgrounded `shell` command plus a later
+`write_file`, or two backgrounded `shell` commands.  Without locking they
+can race on the same file and last-writer-wins.
+
+### Design decisions
+
+**1. Lock at execution time, around the checkpoint and tool body.**
+
+- `ToolManager` owns a session-scoped `PathLockTable`.  The lock lives at
+  the manager boundary, not in the loop, so every execution path — normal,
+  backgrounded, or direct `ToolManager.execute` — is covered, and the
+  loop/event protocol does not change.
+- In `ToolManager.execute`, after the availability check and only for a
+  call whose `decision.mutating` is true, acquire the call's path locks
+  before `self._executor.execute(...)` and release after it returns.  The
+  pre-execution checkpoint is therefore inside the lock too, so a snapshot
+  cannot race a concurrent write.
+- `decision.mutating` means `Permission.WRITE`, `Permission.SHELL_DANGEROUS`,
+  or `permission is None` (classification failed; the manager already treats
+  that as mutating).  Calls refused, unavailable, invalid, denied, given
+  feedback, or declined never reach execution and take no lock.
+- Paused calls hold no lock while waiting for the user.  After approval the
+  lock wait happens inside the call's task, so the call is still
+  backgroundable and cancellable while queued.
+- Non-mutating calls never lock or wait.
+
+**2. A path covers its subtree, and reservations are atomic.**
+
+- Resolve every path with `Path(path).expanduser().resolve()` (the same
+  canonical form the tools open), so symlink aliases and `..` spellings
+  collapse to one key.  Relative paths resolve against the process working
+  directory, matching the tools' own path handling.
+- Two reservations overlap when one path equals the other or is an ancestor
+  of the other.  File paths in the same directory are disjoint; a directory
+  path (a git repo root, a shell working directory) covers all descendants.
+- A call with several paths waits until none of its paths overlaps any
+  active reservation, then reserves all paths at once.  It holds nothing
+  while waiting, so two multi-path calls cannot deadlock or partially block
+  each other, and cancellation while waiting leaves no entry behind.
+- Behaviour is **wait/serialize**, not reject.  An approved call eventually
+  runs with existing result/error semantics; the user can still cancel a
+  queued call or background it.  Release is synchronous in `finally`, so a
+  tool exception or task cancellation always wakes the next waiter and
+  never leaks a reservation.
+
+**3. Lock paths come from `get_scope_paths()`, with an exclusive fallback.**
+
+- For a mutating tool, the manager calls the existing
+  `tool.get_scope_paths(**call.parameters)` — the same paths the permission
+  gate already classified — and resolves them for the lock table.  No new
+  per-tool declarations or registry changes are required.
+- An unknown tool never executes, so it takes no lock.
+- A mutating call whose paths cannot be resolved (`get_scope_paths` raises,
+  a path still carries the shell's `EXPANSION_MARK`, or resolution fails),
+  or that reports no paths at all, takes an **exclusive** reservation that
+  conflicts with every other mutation.  Treating unknown reach as global is
+  the safe direction.
+- Resolved paths outside the workspace are locked too; the permission gate
+  has already decided whether the call may run there.
+
+**4. Shell's working directory is part of its lock scope.**
+
+`Shell.get_scope_paths()` returns `[cwd, *scanned_paths]`.  Treating the
+working directory as a directory lock means a mutating shell reserves its
+working-directory subtree plus any external paths named by its scan.  This
+is deliberately conservative for opaque commands such as scripts: a
+backgrounded mutating shell conflicts with every mutating call under that
+directory and with another mutating shell in the same working directory.
+Calls in disjoint working directories, and disjoint explicit file paths,
+still run in parallel.  Non-mutating `SHELL_SAFE` calls take no lock.
+
+Trade-off to accept explicitly: two approved mutating shell commands in the
+same working directory serialize.  With the current shell classifier that
+includes the dummy `shell2` `sleep ...; echo ...` commands, because `sleep`
+is not in the safe-command set and the command is classified
+`SHELL_DANGEROUS`.  Classifying `sleep`/other read-only shell commands as
+non-mutating is a separate shell-classification change, not part of this
+phase.
+
+### `toddler/tools/locks.py`
+
+Add `PathLockTable` (plus any small path-resolution helper) as an internal
+tools module, with `__all__` at the top after imports:
+
+- Holds active reservations: an owner token mapped to a tuple of resolved
+  paths, or an exclusive/wildcard marker.
+- Exposes an async context manager `acquire(paths, *, exclusive=False)`.
+  Wait until the requested paths overlap no active reservation, then record
+  the reservation synchronously.  Release synchronously in `finally` and
+  wake all waiters; waiters re-check from the top, so a wake-up does not
+  grant a lock to a call whose paths still conflict.
+- No persistent per-path lock objects are kept, so there is no lock cache
+  to leak; the table only holds active reservations and waiters.
+- The table is used from one asyncio event loop (the session's loop), like
+  the rest of `ToolManager`.  It does not coordinate separate processes.
+
+### `toddler/tools/manager.py` and `toddler/tools/base.py`
+
+- `ToolManager.__init__` creates `self._locks = PathLockTable()`.
+- In `ToolManager.execute`, resolve the tool after the availability check.
+  If the tool exists and `decision.mutating` is true, compute its lock paths
+  (`None` for the exclusive fallback) and wrap
+  `self._executor.execute(...)` in `self._locks.acquire(...)`.  Otherwise
+  call the executor directly, unchanged.
+- Update the `ToolManager.execute` docstring and
+  `BaseTool.get_scope_paths` docstring to say that mutating executions use
+  these paths as lock targets and that a directory path covers its subtree.
+- No changes are needed in `ToolExecutor`, `AgentLoop`, events, the web
+  protocol, or the frontend.  A call waiting on a lock is simply still
+  running on its card; it can be backgrounded or cancelled normally.
+
+### Tests
+
+Add `tests/test_tool_locks.py` for the table and manager integration:
+
+- **Overlap rules**: same path waits; ancestor directory conflicts with a
+  descendant file; sibling files are disjoint; symlink aliases resolve to the
+  same key; an exclusive reservation conflicts with everything.
+- **Atomic multi-path**: a call requesting `[a, b]` blocked on `b` does not
+  hold `a`, so another call for `a` can proceed until the first reserves
+  both.
+- **Release and cancellation**: holder exception/cancellation releases the
+  reservation and wakes a waiter; a waiter cancelled before acquiring leaves
+  no reservation; a later call then acquires normally.
+- **Manager integration** with event-gated async mutating tools declaring
+  `path_params=("file_path",)`: same path serializes including the checkpoint
+  callback; disjoint paths overlap; a repo-directory path conflicts with a
+  child file; a non-mutating read on the same path does not wait; unknown or
+  unresolvable paths fall back to the exclusive lock.
+- **Loop integration** in `tests/test_background_tool_calls.py`: a
+  backgrounded mutating path tool holds its path, the next call on the same
+  path waits until release, and a call on a disjoint path starts immediately;
+  cancelling the turn releases the waiting/holding tasks without a hang and
+  results stay in input order.
+- Existing loop/manager/web tests must pass unchanged; the web background
+  test's `echo second` is `SHELL_SAFE`, so it does not take a mutation lock.
+
 ## Out of scope
 
 - Cross-turn background tasks, synthetic tool results, completion
@@ -277,12 +418,19 @@ pattern in `tests/test_agent_loop.py`:
 - CLI command or CLI card button.
 - Reconnect snapshots of live background state (existing live-turn reconnect
   behavior is unchanged).
+- Cross-process locks between separate Toddler processes sharing a
+  workspace.
+- Lock-wait status events or UI (queued/running distinction).
 
 ## Risks
 
 - **Racing mutations**: user-backgrounded shell commands may overlap later
   calls.  Explicit user action, control tools and file mutators blocked from
-  backgrounding, and documented here.
+  backgrounding, and Phase 4 serializes overlapping mutating calls in-process.
+- **Shell mutations outside the classifier**: `SHELL_SAFE` shell commands
+  can still mutate (for example a simple redirection is classified safe by
+  today's classifier) and therefore take no lock.  Fixing shell mutation
+  classification is separate from this plan.
 - **Cancellation cleanup**: detached tasks must be cancelled/harvested on
   generator close and pause decline; tests cover both paths.
 - **Event ordering**: background tasks may finish out of input order; result
@@ -291,25 +439,13 @@ pattern in `tests/test_agent_loop.py`:
   `async def`; a backgrounded call that never yields completes immediately on
   its first scheduling turn.  Shell/grep/git are genuinely async and overlap.
 
-## TODO
-
-- [ ] **Per-path locking for mutating calls.**  Even with fast file and git
-  mutators opting out, two backgrounded calls (for example two `shell`
-  commands) can still write the same file concurrently and last-writer-wins.
-  Add an async lock table keyed by resolved workspace path, acquired for
-  calls whose permission is mutating and whose `get_scope_paths()` covers
-  those paths, held across execution and released on completion/cancellation.
-  Overlapping mutations to the same path should serialize (or reject the
-  second call) instead of racing; add tests for concurrent writes, disjoint
-  paths running in parallel, and cancellation releasing the lock.
-
 ## Verification
 
 Python suite (from repo root, `.venv/bin/python`):
 
 ```
 .venv/bin/python -m pytest \
-  tests/test_background_tool_calls.py \
+  tests/test_tool_locks.py tests/test_background_tool_calls.py \
   tests/test_agent_loop.py tests/test_tool_manager.py \
   tests/test_web_events.py tests/test_web_ws.py tests/test_renderer.py -q
 ```
