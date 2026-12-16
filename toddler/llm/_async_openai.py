@@ -477,12 +477,12 @@ if _TEST == "cli":
             """
             calls = (
                 (
-                    "sleep 9 seconds then echo how long it slept",
-                    'sleep 9; echo "slept 9 seconds"',
-                ),
-                (
                     "sleep 6 seconds then echo how long it slept",
                     'sleep 6; echo "slept 6 seconds"',
+                ),
+                (
+                    "sleep 7 seconds then echo how long it slept",
+                    'sleep 7; echo "slept 7 seconds"',
                 ),
             )
             blocks: list[tuple[str, str | None]] = [
