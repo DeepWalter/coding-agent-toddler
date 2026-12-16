@@ -318,6 +318,12 @@ class BaseTool(ABC):
         permission manager places them against the session's workspace
         and restricted list, and a refusal reads better when it names the
         path the caller used than the one the filesystem knows it by.
+
+        For a mutating call these paths are also the mutation-lock targets:
+        the tool manager resolves them and serializes calls whose paths
+        overlap.  A path covers its subtree, so a tool whose reach is a
+        tree (a git repository, a shell working directory) reports the
+        directory itself.
         """
         paths: list[Path] = []
         for name in self.path_params:

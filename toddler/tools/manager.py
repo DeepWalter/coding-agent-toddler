@@ -36,6 +36,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 from enum import Enum
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from toddler.tools.base import AgentMode, BaseTool, ToolCall, ToolResult
@@ -45,6 +46,7 @@ from toddler.tools.builtin import (
     TODO_TOOL_NAME,
 )
 from toddler.tools.executor import CheckpointCallback, ToolExecutor
+from toddler.tools.locks import PathLockTable, resolve_lock_paths
 from toddler.tools.pause import PendingApproval
 from toddler.tools.policy import (
     Decision,
@@ -263,11 +265,11 @@ class ToolManager:
     """The tool boundary one agent run talks to.
 
     Owns the registry, availability policy, permission policy, executor,
-    and the live pause.  The loop asks for schemas and pumps events; each
-    call goes through :meth:`prepare_call` and :meth:`finish_call`, which
-    together produce the call's result and effect.  The loop keeps the
-    events — a pause can only be yielded by its generator — but never
-    reaches into the pieces.
+    live pause, and path-lock table.  The loop asks for schemas and pumps
+    events; each call goes through :meth:`prepare_call` and
+    :meth:`finish_call`, which together produce the call's result and
+    effect.  The loop keeps the events — a pause can only be yielded by
+    its generator — but never reaches into the pieces.
 
     Parameters
     ----------
@@ -297,6 +299,9 @@ class ToolManager:
         self._executor = ToolExecutor(
             registry, checkpoint_cb=checkpoint_cb,
         )
+        # Serializes overlapping mutating executions.  Shared by every
+        # concurrent call in a message and across turns of the session.
+        self._path_locks = PathLockTable()
         # The live pause, if any.  One call at a time: the manager
         # prepares, answers, and finishes a call before the loop moves
         # to the next one.  See prepare_call / finish_call.
@@ -597,6 +602,13 @@ class ToolManager:
         *extra_params* for a paused ask-user call.  An unknown tool is
         answered by the executor's "Unknown tool" result.
 
+        A mutating call holds path locks across the checkpoint and the tool
+        body.  Its targets come from :meth:`~toddler.tools.base.BaseTool.
+        get_scope_paths`; overlapping calls wait for the earlier one to
+        finish.  Unresolvable or absent paths take an exclusive lock so the
+        call serializes with every other mutation.  Non-mutating calls never
+        lock.
+
         Every call also receives ``agent_state=state`` — the same
         mutable object the loop holds, so a mode or todo change is
         visible to the next call.  Tools that do not act on the agent
@@ -613,11 +625,20 @@ class ToolManager:
             )
         injected = dict(extra_params or {})
         injected["agent_state"] = state
-        return await self._executor.execute(
-            call,
-            mutating=decision.mutating,
-            extra_params=injected,
-        )
+        tool = self._registry.get(call.tool_name)
+        if tool is None or not decision.mutating:
+            return await self._executor.execute(
+                call,
+                mutating=decision.mutating,
+                extra_params=injected,
+            )
+        lock_paths = _lock_paths_for(tool, call)
+        async with self._path_locks.acquire(lock_paths):
+            return await self._executor.execute(
+                call,
+                mutating=decision.mutating,
+                extra_params=injected,
+            )
 
     async def execute_gated(
         self,
@@ -779,3 +800,21 @@ def _denied_result(call: ToolCall) -> ToolResult:
         output="",
         error="User denied permission to execute this tool.",
     )
+
+
+def _lock_paths_for(
+    tool: BaseTool, call: ToolCall,
+) -> tuple[Path, ...] | None:
+    """The lock keys for a mutating *call*, or ``None`` for exclusive reach."""
+    try:
+        paths = tool.get_scope_paths(**call.parameters)
+    except Exception:
+        logger.exception(
+            "Could not resolve lock paths for %s — serializing",
+            call.tool_name,
+        )
+        return None
+    resolved = resolve_lock_paths(paths)
+    if not resolved:
+        return None
+    return resolved

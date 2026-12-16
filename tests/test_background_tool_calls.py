@@ -28,7 +28,7 @@ from toddler.tools.builtin.question import QuestionTool
 from toddler.tools.builtin.shell import Shell
 from toddler.tools.builtin.todo import TodoWriteTool
 from toddler.tools.manager import ToolManager
-from toddler.tools.policy import Permission
+from toddler.tools.policy import FileScopePolicy, Permission, PermissionMode
 from toddler.tools.prompts import PromptAnswer
 from toddler.tools.registry import ToolRegistry
 
@@ -43,6 +43,7 @@ class ControlledTool(BaseTool):
         *,
         permission: Permission = Permission.READ,
         backgroundable: bool = True,
+        path_params: tuple[str, ...] = (),
     ) -> None:
         self.name = name
         self.description = f"Controlled {name}"
@@ -52,17 +53,23 @@ class ControlledTool(BaseTool):
         }
         self.permission = permission
         self.backgroundable = backgroundable
+        self.path_params = path_params
         self.log = log if log is not None else []
         self.entered = asyncio.Event()
         self.release = asyncio.Event()
         self.cancelled = asyncio.Event()
         self.calls: list[str] = []
+        self._entered_keys: dict[str, asyncio.Event] = {}
+
+    def entered_event(self, key: str) -> asyncio.Event:
+        return self._entered_keys.setdefault(key, asyncio.Event())
 
     async def execute(self, **kwargs) -> ToolResult:
         key = str(kwargs.get("key", self.name))
         self.calls.append(key)
         self.log.append(f"start:{key}")
         self.entered.set()
+        self.entered_event(key).set()
         try:
             await self.release.wait()
         except asyncio.CancelledError:
@@ -100,6 +107,8 @@ def _text_response(text: str = "Done") -> LLMResponse:
 def _make_loop(
     tools: list[BaseTool],
     responses: list[LLMResponse],
+    *,
+    scope_policy: FileScopePolicy | None = None,
 ):
     registry = ToolRegistry()
     for tool in tools:
@@ -109,7 +118,7 @@ def _make_loop(
     ctx.load([])
     loop = AgentLoop(
         llm,
-        ToolManager(registry),
+        ToolManager(registry, scope_policy=scope_policy),
         Settings(),
         context=ctx,
     )
@@ -289,6 +298,132 @@ async def test_background_completion_emitted_while_later_call_runs():
     await asyncio.wait_for(turn.task, 5)
     ends = [e for e in turn.events if isinstance(e, ToolCallEnd)]
     assert [e.tool_id for e in ends] == ["c1", "c2"]
+
+
+# ---------------------------------------------------------------------------
+# Mutation locks while backgrounded
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_backgrounded_mutations_serialize_on_same_path(tmp_path):
+    log: list[str] = []
+    writer = ControlledTool(
+        "writer", log,
+        permission=Permission.WRITE,
+        path_params=("file_path",),
+    )
+    path = str(tmp_path / "shared.txt")
+    loop, _llm, _ctx = _make_loop(
+        [writer],
+        [
+            _calls_response(
+                ("c1", "writer", {"file_path": path, "key": "one"}),
+                ("c2", "writer", {"file_path": path, "key": "two"}),
+            ),
+            _text_response(),
+        ],
+        scope_policy=FileScopePolicy(tmp_path),
+    )
+    loop.set_permission_mode(PermissionMode.AUTO)
+    turn = _Turn(loop)
+    await asyncio.wait_for(writer.entered.wait(), 5)
+    assert loop.background_tool_call("c1") is True
+
+    await turn.wait_event(
+        lambda e: isinstance(e, ToolCallStart) and e.tool_id == "c2",
+    )
+    await asyncio.sleep(0)
+    assert log == ["start:one"]
+    assert not writer.entered_event("two").is_set()
+
+    writer.release.set()
+    await asyncio.wait_for(turn.task, 5)
+    assert log == ["start:one", "end:one", "start:two", "end:two"]
+    ends = {
+        e.tool_id: e for e in turn.events if isinstance(e, ToolCallEnd)
+    }
+    assert ends["c1"].result.success
+    assert ends["c2"].result.success
+
+
+@pytest.mark.asyncio
+async def test_backgrounded_mutations_overlap_on_disjoint_paths(tmp_path):
+    log: list[str] = []
+    writer = ControlledTool(
+        "writer", log,
+        permission=Permission.WRITE,
+        path_params=("file_path",),
+    )
+    loop, _llm, _ctx = _make_loop(
+        [writer],
+        [
+            _calls_response(
+                (
+                    "c1", "writer",
+                    {"file_path": str(tmp_path / "a.txt"), "key": "one"},
+                ),
+                (
+                    "c2", "writer",
+                    {"file_path": str(tmp_path / "b.txt"), "key": "two"},
+                ),
+            ),
+            _text_response(),
+        ],
+        scope_policy=FileScopePolicy(tmp_path),
+    )
+    loop.set_permission_mode(PermissionMode.AUTO)
+    turn = _Turn(loop)
+    await asyncio.wait_for(writer.entered.wait(), 5)
+    assert loop.background_tool_call("c1") is True
+
+    await asyncio.wait_for(writer.entered_event("two").wait(), 5)
+    assert log == ["start:one", "start:two"]
+
+    writer.release.set()
+    await asyncio.wait_for(turn.task, 5)
+    assert log[:2] == ["start:one", "start:two"]
+    assert set(log[2:]) == {"end:one", "end:two"}
+
+
+@pytest.mark.asyncio
+async def test_cancelling_turn_releases_held_and_waiting_locks(tmp_path):
+    log: list[str] = []
+    writer = ControlledTool(
+        "writer", log,
+        permission=Permission.WRITE,
+        path_params=("file_path",),
+    )
+    path = str(tmp_path / "shared.txt")
+    loop, _llm, ctx = _make_loop(
+        [writer],
+        [
+            _calls_response(
+                ("c1", "writer", {"file_path": path, "key": "one"}),
+                ("c2", "writer", {"file_path": path, "key": "two"}),
+            ),
+            _text_response(),
+        ],
+        scope_policy=FileScopePolicy(tmp_path),
+    )
+    loop.set_permission_mode(PermissionMode.AUTO)
+    turn = _Turn(loop)
+    await asyncio.wait_for(writer.entered.wait(), 5)
+    assert loop.background_tool_call("c1") is True
+    await turn.wait_event(
+        lambda e: isinstance(e, ToolCallStart) and e.tool_id == "c2",
+    )
+    await asyncio.sleep(0)
+    assert log == ["start:one"]
+
+    turn.task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await turn.task
+    await asyncio.wait_for(writer.cancelled.wait(), 5)
+    assert log == ["start:one", "cancelled:one"]
+    dangling = ctx.mark_turn_cancelled()
+    assert {block.tool_id for block in dangling} == {"c1", "c2"}
+    assert not loop._tools._path_locks._active
 
 
 # ---------------------------------------------------------------------------
