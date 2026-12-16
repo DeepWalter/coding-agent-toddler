@@ -265,7 +265,7 @@ pattern in `tests/test_agent_loop.py`:
 - Existing loop/manager/renderer tests must pass unchanged; sequential event
   order and result history are identical when no detach occurs.
 
-## Phase 4 — Per-path mutation locks (planned)
+## Phase 4 — Per-path mutation locks ✅
 
 This closes the remaining TODO.  Even with fast file and git mutators
 opting out of backgrounding, two mutating calls can still execute at the
@@ -424,20 +424,26 @@ Add `tests/test_tool_locks.py` for the table and manager integration:
 
 ## Risks
 
-- **Racing mutations**: user-backgrounded shell commands may overlap later
-  calls.  Explicit user action, control tools and file mutators blocked from
-  backgrounding, and Phase 4 serializes overlapping mutating calls in-process.
+- **Residual racing mutations**: Phase 4 serializes overlapping mutating
+  calls in-process when their paths resolve from `get_scope_paths()`.
+  Separate Toddler processes are not coordinated, and an opaque shell
+  command can still mutate a path outside its scanned paths and working
+  directory.  A shell mutation classified `SHELL_SAFE` bypasses the lock
+  entirely (next bullet).
 - **Shell mutations outside the classifier**: `SHELL_SAFE` shell commands
   can still mutate (for example a simple redirection is classified safe by
   today's classifier) and therefore take no lock.  Fixing shell mutation
   classification is separate from this plan.
-- **Cancellation cleanup**: detached tasks must be cancelled/harvested on
-  generator close and pause decline; tests cover both paths.
-- **Event ordering**: background tasks may finish out of input order; result
-  blocks stay index-ordered and both UIs key cards by `tool_id`.
-- **Synchronous tool bodies**: `read_file`/file tools do blocking I/O inside
-  `async def`; a backgrounded call that never yields completes immediately on
-  its first scheduling turn.  Shell/grep/git are genuinely async and overlap.
+- **Cancellation cleanup**: detached tasks and lock waiters/holders must be
+  cancelled or released on generator close, turn cancellation, and pause
+  decline; tests cover those paths.
+- **Event ordering**: background tasks may finish out of input order, and
+  waiting on a lock can reorder completion as well; result blocks stay
+  index-ordered and both UIs key cards by `tool_id`.
+- **Synchronous tool bodies**: `read_file`, `glob`, and the file mutators do
+  blocking work inside `async def`; a backgrounded call that never yields
+  completes on its first scheduling turn.  Shell, git, and grep's
+  subprocess path are genuinely async and can overlap.
 
 ## Verification
 
