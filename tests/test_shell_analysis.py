@@ -155,7 +155,7 @@ def test_dynamic_expansion_is_incomplete_and_marks_external(workspace):
     lock_paths = Shell().get_lock_paths(
         command=command, working_dir=str(workspace),
     )
-    assert resolve_lock_paths(lock_paths) is None
+    assert lock_paths is None
 
     assert _scope("cat $HOME/.env", workspace, workspace) is FileScope.EXTERNAL
 

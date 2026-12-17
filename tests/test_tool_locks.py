@@ -616,9 +616,7 @@ async def test_shell_complete_lock_paths_allow_disjoint_targets(tmp_path):
     assert incomplete is not None
     assert workspace.resolve() in incomplete
 
-    dynamic = resolve_lock_paths(
-        shell.get_lock_paths(
-            command="touch $FILE", working_dir=str(workspace),
-        ),
+    dynamic = shell.get_lock_paths(
+        command="touch $FILE", working_dir=str(workspace),
     )
     assert dynamic is None

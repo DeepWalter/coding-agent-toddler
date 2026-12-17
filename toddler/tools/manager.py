@@ -586,6 +586,28 @@ class ToolManager:
     # Execution
     # ------------------------------------------------------------------
 
+    def _lock_paths_for(
+        self, call: ToolCall,
+    ) -> tuple[Path, ...] | None:
+        """The lock keys for *call*.
+
+        Empty tuple means no lock; ``None`` means exclusive reach.
+        """
+        tool = self._registry.get(call.tool_name)
+        if tool is None:
+            return ()
+        try:
+            paths = tool.get_lock_paths(**call.parameters)
+        except Exception:
+            logger.exception(
+                "Could not resolve lock paths for %s — serializing",
+                call.tool_name,
+            )
+            return None
+        if paths is None:
+            return None
+        return resolve_lock_paths(paths)
+
     async def execute(
         self,
         call: ToolCall,
@@ -625,10 +647,7 @@ class ToolManager:
             )
         injected = dict(extra_params or {})
         injected["agent_state"] = state
-        tool = self._registry.get(call.tool_name)
-        lock_paths = _lock_paths_for(
-            tool, call, mutating=decision.mutating,
-        )
+        lock_paths = self._lock_paths_for(call)
         async with self._path_locks.acquire(lock_paths):
             return await self._executor.execute(
                 call,
@@ -796,23 +815,3 @@ def _denied_result(call: ToolCall) -> ToolResult:
         output="",
         error="User denied permission to execute this tool.",
     )
-
-
-def _lock_paths_for(
-    tool: BaseTool | None, call: ToolCall, *, mutating: bool,
-) -> tuple[Path, ...] | None:
-    """The lock keys for *call*: empty for no lock, ``None`` for exclusive."""
-    if tool is None or not mutating:
-        return ()
-    try:
-        paths = tool.get_lock_paths(**call.parameters)
-    except Exception:
-        logger.exception(
-            "Could not resolve lock paths for %s — serializing",
-            call.tool_name,
-        )
-        return None
-    resolved = resolve_lock_paths(paths)
-    if not resolved:
-        return None
-    return resolved

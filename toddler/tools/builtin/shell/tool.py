@@ -57,16 +57,20 @@ def _permission_paths(analysis: ShellAnalysis) -> list[Path]:
     return list(dict.fromkeys(paths))
 
 
-def _lock_paths(analysis: ShellAnalysis) -> list[Path]:
-    """Paths for the mutation lock table."""
+def _lock_paths(analysis: ShellAnalysis) -> list[Path] | None:
+    """Paths for the mutation lock table.
+
+    ``[]`` means no lock; ``None`` means unknown reach (exclusive).
+    """
     if not analysis.mutating:
         return []
+    if analysis.unresolved:
+        return None
     if analysis.complete:
         return list(analysis.paths)
     cwd = analysis.cwd
     paths: list[Path] = [cwd] if cwd is not None else []
     paths.extend(analysis.paths)
-    paths.extend(_dynamic_path(raw) for raw in analysis.unresolved)
     return list(dict.fromkeys(paths))
 
 
@@ -153,12 +157,13 @@ class Shell(BaseTool):
         """
         return _permission_paths(self._analyze(kwargs))
 
-    def get_lock_paths(self, **kwargs) -> list[Path]:
+    def get_lock_paths(self, **kwargs) -> list[Path] | None:
         """The paths a mutating call reserves.
 
         Complete mutating analysis locks only its concrete canonical paths.
-        Incomplete mutation adds the resolved cwd and dynamic markers so the
-        lock table falls back conservatively.
+        Incomplete mutation adds the resolved cwd; unresolved/dynamic reach
+        returns ``None`` for exclusive locking.  Non-mutating calls return
+        an empty list.
         """
         return _lock_paths(self._analyze(kwargs))
 

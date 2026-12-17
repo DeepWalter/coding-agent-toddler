@@ -332,15 +332,18 @@ class BaseTool(ABC):
                 paths.append(path)
         return paths
 
-    def get_lock_paths(self, **kwargs) -> list[Path]:
-        """The paths a mutating invocation reserves in the lock table.
+    def get_lock_paths(self, **kwargs) -> list[Path] | None:
+        """The paths a call reserves in the lock table.
 
-        Defaults to :meth:`get_scope_paths`.  A tool with a richer analysis
-        (``Shell``) overrides this to return only concrete targets when its
-        reach is completely known, or a conservative cwd fallback when it is
-        not.
+        Empty list means no lock is needed (a non-mutating call); ``None``
+        means unknown reach, which reserves exclusively.  A mutating call
+        with concrete scope paths returns them.  A tool with a richer
+        analysis (``Shell``) overrides this for complete/incomplete reach.
         """
-        return self.get_scope_paths(**kwargs)
+        if not self.get_permission(**kwargs).is_mutating:
+            return []
+        paths = self.get_scope_paths(**kwargs)
+        return paths or None
 
     # ------------------------------------------------------------------
     # Serialisation
