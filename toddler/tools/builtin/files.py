@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import os
+import secrets
+import stat
+from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -11,6 +15,55 @@ from toddler.tools.registry import TOOL_CATALOG
 
 if TYPE_CHECKING:
     from toddler.agent.state import AgentState
+
+
+def _open_temp(path: Path) -> tuple[int, Path]:
+    """Create a unique temp file beside *path*, on the same filesystem."""
+    while True:
+        candidate = path.parent / f".toddler-{secrets.token_hex(8)}.tmp"
+        try:
+            fd = os.open(
+                candidate,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+                0o666,
+            )
+        except FileExistsError:
+            continue
+        return fd, candidate
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    """Replace *path* atomically with *text*.
+
+    Writes to a same-directory temp file, syncs it, preserves the existing
+    mode, then replaces the target with ``os.replace``.  On any failure the
+    temp file is removed and the original stays untouched.
+    """
+    try:
+        mode: int | None = stat.S_IMODE(path.stat().st_mode)
+    except FileNotFoundError:
+        mode = None
+    else:
+        if not os.access(path, os.W_OK):
+            raise PermissionError(f"Permission denied: {path}")
+
+    fd, tmp_path = _open_temp(path)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            fd = -1
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if mode is not None:
+            os.chmod(tmp_path, mode)
+        os.replace(tmp_path, path)
+    except BaseException:
+        if fd != -1:
+            with suppress(OSError):
+                os.close(fd)
+        with suppress(OSError):
+            tmp_path.unlink(missing_ok=True)
+        raise
 
 # ---------------------------------------------------------------------------
 # ReadFile
@@ -180,7 +233,7 @@ class WriteFile(BaseTool):
 
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(content, encoding="utf-8")
+            _atomic_write_text(path, content)
         except OSError as exc:
             return ToolResult(
                 tool_name=self.name,
@@ -338,7 +391,7 @@ class EditFile(BaseTool):
         column_start = offset - (original.rfind("\n", 0, offset) + 1)
 
         try:
-            path.write_text(modified, encoding="utf-8")
+            _atomic_write_text(path, modified)
         except OSError as exc:
             return ToolResult(
                 tool_name=self.name,
