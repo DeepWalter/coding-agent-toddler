@@ -425,15 +425,15 @@ Add `tests/test_tool_locks.py` for the table and manager integration:
 ## Risks
 
 - **Residual racing mutations**: Phase 4 serializes overlapping mutating
-  calls in-process when their paths resolve from `get_scope_paths()`.
+  calls in-process when their lock paths resolve from `get_lock_paths()`.
   Separate Toddler processes are not coordinated, and an opaque shell
   command can still mutate a path outside its scanned paths and working
-  directory.  A shell mutation classified `SHELL_SAFE` bypasses the lock
-  entirely (next bullet).
-- **Shell mutations outside the classifier**: `SHELL_SAFE` shell commands
-  can still mutate (for example a simple redirection is classified safe by
-  today's classifier) and therefore take no lock.  Fixing shell mutation
-  classification is separate from this plan.
+  directory.  A command misclassified as read-only would bypass the lock;
+  the shell tier analysis must stay conservative.
+- **Shell mutations outside the classifier**: bounded shell writes such as
+  redirections and `sed -i` now classify `SHELL_MUTATING` and take
+  checkpoints/locks; unmodeled commands fall back to dangerous/cwd-lock
+  conservatively.
 - **Cancellation cleanup**: detached tasks and lock waiters/holders must be
   cancelled or released on generator close, turn cancellation, and pause
   decline; tests cover those paths.

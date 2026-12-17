@@ -96,10 +96,11 @@ Create the parser per analysis or share a single parser (tree-sitter
 parsers are synchronous; keep the module-level object simple unless test
 parallelism shows a need to isolate it).
 
-Put parser/analysis code in a new internal module, for example
-`toddler/tools/shell_analysis.py` (or `builtin/_shell_analysis.py` so the
-builtin loader's public-module discovery skips it).  Keep `shell.py`
-focused on the tool adapter and command semantics.
+Put parser/analysis code in a new internal module inside the shell
+package (`toddler/tools/builtin/shell/analysis.py`), with the tool adapter
+in `toddler/tools/builtin/shell/tool.py` and public re-exports in
+`toddler/tools/builtin/shell/__init__.py`.  Keep `tool.py` focused on the
+tool adapter and command semantics.
 
 ### 2. `ShellAnalysis` result
 
@@ -239,16 +240,22 @@ to `get_scope_paths`, and switch `ToolManager._lock_paths_for` to call it.
 handles directory/subtree overlap and exclusive fallback; no lock-table
 redesign is needed.
 
-Mutation approval and mutation effect are distinct:
+Approval and mutation are modeled as three shell tiers:
 
-- Keep the current `Permission` approval tiers (including the existing
-  `SHELL_SAFE`/`SHELL_DANGEROUS` behavior) unless a test-backed decision
-  says otherwise.
-- `ShellAnalysis.mutating` records actual write intent (e.g. a redirection
-  or `sed -i`), so if we later decouple checkpoint/lock eligibility from
-  `Permission.is_mutating`, `SHELL_SAFE` mutators can be locked without
-  changing auto-approval.  Treat that wiring as a separate follow-up
-  unless included in the implementer's phase 3.
+- **`SHELL_SAFE`** — read-only/introspection commands; auto-approved in
+  both modes.
+- **`SHELL_MUTATING`** — recognized bounded writes (redirections,
+  `touch`, `mkdir`, `tee`, `sed -i`, etc.); asks in `MANUAL`, auto-approves
+  workspace calls in `AUTO`, and still asks externally / denies restricted.
+- **`SHELL_DANGEROUS`** — destructive, privileged, opaque, unmodeled, or
+  malformed commands; always asks.
+
+The analyzer accumulates two flags — `dangerous` (any unsafe/unparseable/
+unknown segment) and `mutating` (writes from handlers or write
+redirections).  Permission is `SHELL_DANGEROUS` if dangerous, else
+`SHELL_MUTATING` if mutating, else `SHELL_SAFE`.  `Permission.is_mutating`
+includes `SHELL_MUTATING`, so checkpoint and lock ordering follow the tier
+without a separate mutation override hook.
 
 ### 6. Caching
 
@@ -260,7 +267,7 @@ different working directories.
 
 ## Phases
 
-### Phase 1 — Parser adapter and AST foundation
+### Phase 1 — Parser adapter and AST foundation ✅
 
 - Add/pin `tree-sitter` and `tree-sitter-bash`; install into `.venv`.
 - Create the analysis module with language/parser setup and a minimal
@@ -271,7 +278,7 @@ different working directories.
 - Add parser tests for representative commands and error recovery.
 - Do not change `shell.py` behavior yet.
 
-### Phase 2 — AST classification and path analysis
+### Phase 2 — AST classification and path analysis ✅
 
 - Replace `_split_segments` / `_scan_command` / `_segment_operands` /
   `_token_paths` internals with AST traversal, preserving the public
@@ -287,7 +294,7 @@ different working directories.
   paths, default-cwd commands still reach cwd, incomplete commands get cwd
   as a guard, and restricted paths are still found.
 
-### Phase 3 — Completeness-aware scope and lock integration
+### Phase 3 — Completeness-aware scope and lock integration ✅
 
 - Add `BaseTool.get_lock_paths` and switch `ToolManager._lock_paths_for`
   to it.
@@ -308,14 +315,18 @@ different working directories.
   - existing background/lock tests still pass.
 - Update the shell/lock plan and risks documentation.
 
-### Phase 4 — Optional mutation-intent wiring
+### Phase 4 — Three-tier shell permissions ✅
 
-- If desired, separate `ToolDecision.mutating` from approval permission so
-  analysis-recognized writes (`cat file > out`, `sed -i`) take checkpoints
-  and locks while retaining their current approval tier.
-- Add tests proving `SHELL_SAFE` mutators lock without changing permission
-  prompts; leave this out if scope should stay limited to tree-sitter and
-  path resolution.
+- Added `Permission.SHELL_MUTATING`; `Permission.is_mutating` includes it,
+  and `PermissionManager.decide` auto-approves workspace `SHELL_MUTATING`
+  calls in `AUTO` while asking in `MANUAL` / externally and denying
+  restricted paths.
+- Reworked analyzer permission output: read-only → `SHELL_SAFE`, bounded
+  writes → `SHELL_MUTATING`, risky/opaque/malformed → `SHELL_DANGEROUS`.
+- Removed the separate mutation override hook so checkpoint and lock
+  ordering follow the permission tier directly.
+- Added tests for the three-tier decision matrix, mutating shell writes,
+  and checkpointing of `SHELL_MUTATING` calls in `AUTO`.
 
 ## Test matrix
 
@@ -364,9 +375,10 @@ lock-path integration.
 - **Performance**: parsing every command multiple times through
   `get_permission`/`get_scope_paths`/`get_lock_paths` is avoidable by
   caching structural analysis; measure before adding cache complexity.
-- **`SHELL_SAFE` mutations**: until Phase 4, safe-tier commands that write
-  (redirections, `sed -i`) may still bypass locking; document this or
-  include Phase 4 deliberately.
+- **Residual shell-tier effects**: `SHELL_MUTATING` is auto-approved in
+  `AUTO`, so only commands classified as bounded writes belong there;
+  unmodeled/opaque commands must stay `SHELL_DANGEROUS` or incomplete with
+  conservative cwd/exclusive locking.
 
 ## Verification
 
