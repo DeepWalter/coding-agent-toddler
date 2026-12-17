@@ -44,7 +44,7 @@ _SUB_OPTIONS: dict[str, list[tuple[str, str]]] = {
     "/mode": [
         ("plan", "Research → propose → execute"),
         ("manual", "Confirm WRITE tools (default)"),
-        ("auto", "Auto-approve WRITE tools; SHELL_DANGEROUS still confirms"),
+        ("auto", "Auto-approve WRITE and mutating shell; SHELL_DANGEROUS confirms"),
     ],
     "/session": [
         ("info", "/session info"),

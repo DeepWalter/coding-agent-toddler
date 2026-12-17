@@ -319,9 +319,9 @@ class BaseTool(ABC):
         and restricted list, and a refusal reads better when it names the
         path the caller used than the one the filesystem knows it by.
 
-        For a mutating call these paths are also the mutation-lock targets:
-        the tool manager resolves them and serializes calls whose paths
-        overlap.  A path covers its subtree, so a tool whose reach is a
+        For a mutating call these paths are also the default mutation-lock
+        targets: the tool manager resolves them and serializes calls whose
+        paths overlap.  A path covers its subtree, so a tool whose reach is a
         tree (a git repository, a shell working directory) reports the
         directory itself.
         """
@@ -331,6 +331,16 @@ class BaseTool(ABC):
             if path is not None:
                 paths.append(path)
         return paths
+
+    def get_lock_paths(self, **kwargs) -> list[Path]:
+        """The paths a mutating invocation reserves in the lock table.
+
+        Defaults to :meth:`get_scope_paths`.  A tool with a richer analysis
+        (``Shell``) overrides this to return only concrete targets when its
+        reach is completely known, or a conservative cwd fallback when it is
+        not.
+        """
+        return self.get_scope_paths(**kwargs)
 
     # ------------------------------------------------------------------
     # Serialisation

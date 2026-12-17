@@ -9,6 +9,7 @@ import pytest
 
 from toddler.agent.state import AgentState
 from toddler.tools.base import BaseTool, ToolCall, ToolResult
+from toddler.tools.builtin.shell import Shell
 from toddler.tools.locks import PathLockTable, resolve_lock_paths
 from toddler.tools.manager import ToolDecision, ToolManager
 from toddler.tools.policy import Decision, Permission
@@ -549,3 +550,54 @@ async def test_manager_releases_lock_on_task_cancellation(tmp_path):
     assert tool.log == [
         "start:one", "cancel:one", "start:two", "end:two",
     ]
+
+
+@pytest.mark.asyncio
+async def test_shell_complete_lock_paths_allow_disjoint_targets(tmp_path):
+    shell = Shell()
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    first = resolve_lock_paths(
+        shell.get_lock_paths(
+            command="touch a.txt", working_dir=str(workspace),
+        ),
+    )
+    second = resolve_lock_paths(
+        shell.get_lock_paths(
+            command="touch b.txt", working_dir=str(workspace),
+        ),
+    )
+    assert first is not None
+    assert second is not None
+    assert first != second
+
+    table = PathLockTable()
+    log: list[str] = []
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    holder = asyncio.create_task(
+        _hold(
+            table, list(first), "first", log,
+            entered=entered, release=release,
+        ),
+    )
+    await asyncio.wait_for(entered.wait(), 5)
+    await asyncio.wait_for(_hold(table, list(second), "second", log), 5)
+    assert "enter:second" in log
+    release.set()
+    await asyncio.wait_for(holder, 5)
+
+    incomplete = resolve_lock_paths(
+        shell.get_lock_paths(
+            command="rm *.txt", working_dir=str(workspace),
+        ),
+    )
+    assert incomplete is not None
+    assert workspace.resolve() in incomplete
+
+    dynamic = resolve_lock_paths(
+        shell.get_lock_paths(
+            command="touch $FILE", working_dir=str(workspace),
+        ),
+    )
+    assert dynamic is None

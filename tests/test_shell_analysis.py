@@ -1,0 +1,490 @@
+"""Shell command analysis — AST parsing, resolved paths, completeness."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from toddler.agent.state import AgentState
+from toddler.tools.base import ToolCall
+from toddler.tools.builtin.shell import (
+    Shell,
+    analyze_shell_command,
+    classify_command,
+)
+from toddler.tools.locks import resolve_lock_paths
+from toddler.tools.manager import DirectCall, ToolManager
+from toddler.tools.policy import (
+    Decision,
+    FileScope,
+    FileScopePolicy,
+    Permission,
+    PermissionManager,
+    PermissionMode,
+)
+from toddler.tools.registry import ToolRegistry
+
+
+@pytest.fixture
+def workspace(tmp_path: Path) -> Path:
+    path = tmp_path / "ws"
+    path.mkdir()
+    (path / "a.txt").write_text("a\n", encoding="utf-8")
+    (path / "b.txt").write_text("b\n", encoding="utf-8")
+    (path / "sub").mkdir()
+    (path / "sub" / "nested.txt").write_text("n\n", encoding="utf-8")
+    return path
+
+
+@pytest.fixture
+def outside(tmp_path: Path) -> Path:
+    path = tmp_path / "outside"
+    path.mkdir()
+    return path
+
+
+def _scope(command: str, cwd: Path, workspace: Path) -> FileScope:
+    paths = Shell().get_scope_paths(command=command, working_dir=str(cwd))
+    policy = FileScopePolicy(workspace)
+    return PermissionManager(policy).classify(paths)
+
+
+# ---------------------------------------------------------------------------
+# Resolution and completeness
+# ---------------------------------------------------------------------------
+
+
+def test_touch_resolves_nonexistent_target_against_cwd(outside):
+    analysis = analyze_shell_command("touch newfile", outside)
+
+    assert analysis.permission is Permission.SHELL_MUTATING
+    assert analysis.mutating is True
+    assert analysis.complete is True
+    assert analysis.paths == ((outside / "newfile").resolve(),)
+    assert analysis.unresolved == ()
+    assert analysis.cwd == outside.resolve()
+
+
+def test_relative_dotdot_and_symlink_paths_are_canonical(workspace):
+    link = workspace / "link.txt"
+    link.symlink_to(workspace / "a.txt")
+
+    analysis = analyze_shell_command(
+        "touch ./sub/../a.txt link.txt", workspace,
+    )
+
+    assert analysis.complete is True
+    assert analysis.paths == (
+        (workspace / "a.txt").resolve(),
+    )
+    assert resolve_lock_paths(analysis.paths) == analysis.paths
+
+
+def test_complete_absolute_path_ignores_external_cwd(workspace, outside):
+    target = workspace / "file.txt"
+    command = f"rm {target}"
+
+    analysis = analyze_shell_command(command, outside)
+    assert analysis.complete is True
+    assert analysis.paths == (target.resolve(),)
+
+    scope_paths = Shell().get_scope_paths(
+        command=command, working_dir=str(outside),
+    )
+    assert scope_paths == [target.resolve()]
+    assert _scope(command, outside, workspace) is FileScope.WORKSPACE
+
+
+def test_incomplete_command_adds_cwd_guard(workspace, outside):
+    script = workspace / "script.py"
+    command = f"python {script}"
+
+    analysis = analyze_shell_command(command, outside)
+    assert analysis.complete is False
+    assert analysis.mutating is True
+    assert script.resolve() in analysis.paths
+
+    scope_paths = Shell().get_scope_paths(
+        command=command, working_dir=str(outside),
+    )
+    assert outside.resolve() in scope_paths
+    assert script.resolve() in scope_paths
+    assert _scope(command, outside, workspace) is FileScope.EXTERNAL
+
+
+def test_relative_path_with_external_cwd_is_external(workspace, outside):
+    command = "rm a.txt"
+
+    assert _scope(command, outside, workspace) is FileScope.EXTERNAL
+
+
+def test_default_cwd_commands_surface_cwd(workspace, outside):
+    analysis = analyze_shell_command("ls", outside)
+    assert analysis.complete is True
+    assert analysis.paths == (outside.resolve(),)
+    assert _scope("ls", outside, workspace) is FileScope.EXTERNAL
+
+    find = analyze_shell_command(
+        "find . -name '*.py' -type f", workspace,
+    )
+    assert find.complete is True
+    assert find.paths == (workspace.resolve(),)
+
+
+def test_glob_in_complete_command_is_incomplete(workspace):
+    command = "rm *.txt"
+    analysis = analyze_shell_command(command, workspace)
+
+    assert analysis.complete is False
+    assert analysis.mutating is True
+    assert workspace.resolve() in Shell().get_lock_paths(
+        command=command, working_dir=str(workspace),
+    )
+    assert (workspace / "a.txt").resolve() in analysis.paths
+    assert (workspace / "b.txt").resolve() in analysis.paths
+
+
+def test_dynamic_expansion_is_incomplete_and_marks_external(workspace):
+    command = "touch $FILE"
+    analysis = analyze_shell_command(command, workspace)
+
+    assert analysis.complete is False
+    assert analysis.mutating is True
+    assert analysis.unresolved == ("$FILE",)
+    lock_paths = Shell().get_lock_paths(
+        command=command, working_dir=str(workspace),
+    )
+    assert resolve_lock_paths(lock_paths) is None
+
+    assert _scope("cat $HOME/.env", workspace, workspace) is FileScope.EXTERNAL
+
+
+def test_quoted_glob_is_a_literal_path(workspace):
+    analysis = analyze_shell_command("touch '*.txt'", workspace)
+
+    assert analysis.complete is True
+    assert analysis.paths == ((workspace / "*.txt").resolve(),)
+
+
+def test_tilde_expands_when_unquoted_and_not_when_quoted(workspace):
+    expanded = analyze_shell_command("touch ~/tilde.txt", workspace)
+    assert expanded.complete is True
+    assert expanded.paths == (
+        Path("~/tilde.txt").expanduser().resolve(),
+    )
+
+    literal = analyze_shell_command("touch '~/tilde.txt'", workspace)
+    assert literal.complete is True
+    assert literal.paths == (
+        (workspace / "~/tilde.txt").resolve(),
+    )
+
+
+def test_restricted_path_is_detected(workspace):
+    secret = workspace / ".env"
+    secret.write_text("SECRET=1\n", encoding="utf-8")
+    policy = FileScopePolicy(workspace, (".env",))
+    paths = Shell().get_scope_paths(
+        command="cat .env", working_dir=str(workspace),
+    )
+    assert PermissionManager(policy).classify(paths) is FileScope.RESTRICTED
+
+
+def test_parse_error_and_empty_are_dangerous_and_incomplete(workspace):
+    for command in ("cat 'unclosed", "", "   "):
+        analysis = analyze_shell_command(command, workspace)
+        assert analysis.permission is Permission.SHELL_DANGEROUS
+        assert analysis.complete is False
+
+
+# ---------------------------------------------------------------------------
+# Command semantics
+# ---------------------------------------------------------------------------
+
+
+def test_mutating_and_read_only_commands(workspace, outside):
+    rm = analyze_shell_command("rm a.txt b.txt", workspace)
+    assert rm.mutating is True
+    assert rm.complete is True
+    assert rm.paths == (
+        (workspace / "a.txt").resolve(),
+        (workspace / "b.txt").resolve(),
+    )
+
+    echo = analyze_shell_command("echo hi", workspace)
+    assert echo.mutating is False
+    assert echo.complete is True
+    assert echo.paths == ()
+
+    cat = analyze_shell_command("cat a.txt", workspace)
+    assert cat.mutating is False
+    assert cat.complete is True
+    assert cat.paths == ((workspace / "a.txt").resolve(),)
+
+    redirect = analyze_shell_command("cat a.txt > out.txt", workspace)
+    assert redirect.mutating is True
+    assert redirect.complete is True
+    assert set(redirect.paths) == {
+        (workspace / "a.txt").resolve(),
+        (workspace / "out.txt").resolve(),
+    }
+
+
+def test_bounded_mutating_command_shapes(workspace, outside):
+    mkdir = analyze_shell_command("mkdir -p newdir", workspace)
+    assert mkdir.complete is True
+    assert mkdir.paths == ((workspace / "newdir").resolve(),)
+
+    cp = analyze_shell_command("cp a.txt copy.txt", workspace)
+    assert cp.mutating is True
+    assert cp.complete is True
+    assert set(cp.paths) == {
+        (workspace / "a.txt").resolve(),
+        (workspace / "copy.txt").resolve(),
+    }
+
+    cp_tree = analyze_shell_command(
+        "cp -r sub copied", workspace,
+    )
+    assert cp_tree.complete is True
+    assert set(cp_tree.paths) == {
+        (workspace / "sub").resolve(),
+        (workspace / "copied").resolve(),
+    }
+
+    tee = analyze_shell_command("tee out.log", workspace)
+    assert tee.mutating is True
+    assert tee.complete is True
+    assert tee.paths == ((workspace / "out.log").resolve(),)
+
+    touch = analyze_shell_command(
+        f"touch {outside}/new.txt", workspace,
+    )
+    assert touch.complete is True
+    assert touch.paths == ((outside / "new.txt").resolve(),)
+
+
+def test_git_commands_scope_repository(workspace, outside):
+    status = analyze_shell_command("git status", workspace)
+    assert status.mutating is False
+    assert status.complete is True
+    assert status.paths == (workspace.resolve(),)
+
+    commit = analyze_shell_command(
+        f"git -C {workspace} commit -m msg", outside,
+    )
+    assert commit.mutating is True
+    assert commit.complete is True
+    assert commit.paths == (workspace.resolve(),)
+
+
+def test_sed_and_interpreters_are_incomplete(workspace):
+    sed = analyze_shell_command("sed -i 's/a/b/' a.txt", workspace)
+    assert sed.permission is Permission.SHELL_MUTATING
+    assert sed.mutating is True
+    assert sed.complete is False
+    assert (workspace / "a.txt").resolve() in sed.paths
+
+    awk = analyze_shell_command(
+        "awk '{print $1}' a.txt", workspace,
+    )
+    assert awk.mutating is True
+    assert awk.complete is False
+
+    python = analyze_shell_command("python a.txt", workspace)
+    assert python.mutating is True
+    assert python.complete is False
+
+
+def test_compound_and_wrapper_constructs_are_incomplete(workspace):
+    for command in (
+        "cd sub && touch newfile",
+        "FOO=1 touch newfile",
+        "sudo rm a.txt",
+        "find . -name '*.py' -delete",
+        "echo $(rm a.txt)",
+        "echo `rm a.txt`",
+    ):
+        analysis = analyze_shell_command(command, workspace)
+        assert analysis.complete is False
+        assert analysis.mutating is True
+        assert analysis.permission is Permission.SHELL_DANGEROUS
+
+
+def test_heredoc_is_incomplete(workspace):
+    analysis = analyze_shell_command(
+        "cat <<'EOF'\nhello\nEOF", workspace,
+    )
+    assert analysis.complete is False
+
+
+# ---------------------------------------------------------------------------
+# Permission classification
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "ls -la",
+        "echo hi 2>&1",
+        "git status",
+        "git log -n5 --oneline",
+        "git branch -a",
+        "python -V",
+        "node --version",
+        "sed -n 1p file.txt",
+        "echo 'rm'",
+        'echo "a; b"',
+    ],
+)
+def test_safe_commands(command):
+    assert classify_command(command) is Permission.SHELL_SAFE
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "rm -rf /tmp/x",
+        "sudo ls",
+        "git push",
+        "git branch -D feature",
+        "git checkout -- file.txt",
+        "python x.py",
+        "python -c 'print(1)'",
+        "node script.js",
+        "git -C /tmp push",
+        "git --git-dir=/tmp/r commit -m x",
+        "echo $(ls)",
+        "echo `ls`",
+        "cat 'unclosed",
+        "",
+    ],
+)
+def test_dangerous_commands(command):
+    assert classify_command(command) is Permission.SHELL_DANGEROUS
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo hi > out.txt",
+        "touch newfile",
+        "mkdir newdir",
+        "tee out.txt",
+        "sed -i 's/a/b/' file.txt",
+        "sed --in-place 's/a/b/' file.txt",
+        "sed -ni 's/a/b/' file.txt",
+        "sed -e 's/a/b/' -i file.txt",
+    ],
+)
+def test_mutating_commands(command):
+    assert classify_command(command) is Permission.SHELL_MUTATING
+
+
+def test_shell_mutating_permission_matrix():
+    manager = PermissionManager()
+    for mode, scope, expected in [
+        (PermissionMode.MANUAL, FileScope.WORKSPACE, Decision.ASK),
+        (PermissionMode.AUTO, FileScope.WORKSPACE, Decision.ALLOW),
+        (PermissionMode.MANUAL, FileScope.EXTERNAL, Decision.ASK),
+        (PermissionMode.AUTO, FileScope.EXTERNAL, Decision.ASK),
+        (PermissionMode.AUTO, FileScope.RESTRICTED, Decision.DENY),
+    ]:
+        assert (
+            manager.decide(Permission.SHELL_MUTATING, scope, mode)
+            is expected
+        )
+    assert Permission.SHELL_MUTATING.is_mutating is True
+
+
+def test_lock_paths_follow_completeness_rule(workspace, outside):
+    shell = Shell()
+
+    complete = shell.get_lock_paths(
+        command="touch a.txt b.txt", working_dir=str(workspace),
+    )
+    assert complete == [
+        (workspace / "a.txt").resolve(),
+        (workspace / "b.txt").resolve(),
+    ]
+
+    external = shell.get_lock_paths(
+        command="touch newfile", working_dir=str(outside),
+    )
+    assert external == [(outside / "newfile").resolve()]
+
+    assert shell.get_lock_paths(
+        command="cat a.txt", working_dir=str(workspace),
+    ) == []
+
+    incomplete = shell.get_lock_paths(
+        command="rm *.txt", working_dir=str(workspace),
+    )
+    assert workspace.resolve() in incomplete
+
+
+@pytest.mark.asyncio
+async def test_shell_mutating_write_is_checkpointed_in_auto_mode(tmp_path):
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    (workspace / "a.txt").write_text("a\n", encoding="utf-8")
+    registry = ToolRegistry()
+    registry.register(Shell())
+    checkpoints: list[str] = []
+    manager = ToolManager(
+        registry,
+        checkpoint_cb=lambda tool, params: (
+            checkpoints.append(tool.name) or "ck"
+        ),
+        scope_policy=FileScopePolicy(workspace),
+    )
+    state = AgentState(permission_mode=PermissionMode.AUTO)
+    call = ToolCall(
+        "c1",
+        "shell",
+        {
+            "command": "echo hi > out.txt",
+            "working_dir": str(workspace),
+        },
+    )
+
+    prepared = manager.prepare_call(call, state)
+    assert isinstance(prepared, DirectCall)
+    assert prepared.decision.permission is Permission.SHELL_MUTATING
+    assert prepared.decision.decision is Decision.ALLOW
+    assert prepared.decision.mutating is True
+
+    result, effect = await manager.finish_call(prepared, state=state)
+    assert result.success
+    assert effect.value == "continue"
+    assert (workspace / "out.txt").read_text(encoding="utf-8") == "hi\n"
+    assert checkpoints == ["shell"]
+
+    read_call = ToolCall(
+        "c2",
+        "shell",
+        {
+            "command": "cat a.txt",
+            "working_dir": str(workspace),
+        },
+    )
+    read_decision = manager.decision_for(read_call, state)
+    assert read_decision.permission is Permission.SHELL_SAFE
+    assert read_decision.mutating is False
+
+    manual_state = AgentState()
+    manual = manager.decision_for(
+        ToolCall(
+            "c3",
+            "shell",
+            {
+                "command": "echo hi > out.txt",
+                "working_dir": str(workspace),
+            },
+        ),
+        manual_state,
+    )
+    assert manual.permission is Permission.SHELL_MUTATING
+    assert manual.decision is Decision.ASK

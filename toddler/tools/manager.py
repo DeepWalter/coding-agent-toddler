@@ -604,7 +604,7 @@ class ToolManager:
 
         A mutating call holds path locks across the checkpoint and the tool
         body.  Its targets come from :meth:`~toddler.tools.base.BaseTool.
-        get_scope_paths`; overlapping calls wait for the earlier one to
+        get_lock_paths`; overlapping calls wait for the earlier one to
         finish.  Unresolvable or absent paths take an exclusive lock so the
         call serializes with every other mutation.  Non-mutating calls never
         lock.
@@ -807,7 +807,7 @@ def _lock_paths_for(
 ) -> tuple[Path, ...] | None:
     """The lock keys for a mutating *call*, or ``None`` for exclusive reach."""
     try:
-        paths = tool.get_scope_paths(**call.parameters)
+        paths = tool.get_lock_paths(**call.parameters)
     except Exception:
         logger.exception(
             "Could not resolve lock paths for %s — serializing",

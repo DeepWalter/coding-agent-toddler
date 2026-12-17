@@ -1170,12 +1170,24 @@ class TestPermissionMode:
             (PermissionMode.MANUAL, Permission.WRITE, FileScope.WORKSPACE, Decision.ASK),
             (
                 PermissionMode.MANUAL,
+                Permission.SHELL_MUTATING,
+                FileScope.WORKSPACE,
+                Decision.ASK,
+            ),
+            (
+                PermissionMode.MANUAL,
                 Permission.SHELL_DANGEROUS,
                 FileScope.WORKSPACE,
                 Decision.ASK,
             ),
             (PermissionMode.AUTO, Permission.READ, FileScope.WORKSPACE, Decision.ALLOW),
             (PermissionMode.AUTO, Permission.WRITE, FileScope.WORKSPACE, Decision.ALLOW),
+            (
+                PermissionMode.AUTO,
+                Permission.SHELL_MUTATING,
+                FileScope.WORKSPACE,
+                Decision.ALLOW,
+            ),
             (
                 PermissionMode.AUTO,
                 Permission.SHELL_DANGEROUS,
@@ -1188,6 +1200,12 @@ class TestPermissionMode:
             (PermissionMode.AUTO, Permission.WRITE, FileScope.EXTERNAL, Decision.ASK),
             (
                 PermissionMode.AUTO,
+                Permission.SHELL_MUTATING,
+                FileScope.EXTERNAL,
+                Decision.ASK,
+            ),
+            (
+                PermissionMode.AUTO,
                 Permission.SHELL_SAFE,
                 FileScope.EXTERNAL,
                 Decision.ASK,
@@ -1197,6 +1215,12 @@ class TestPermissionMode:
             (PermissionMode.MANUAL, Permission.READ, FileScope.RESTRICTED, Decision.DENY),
             (PermissionMode.AUTO, Permission.READ, FileScope.RESTRICTED, Decision.DENY),
             (PermissionMode.AUTO, Permission.WRITE, FileScope.RESTRICTED, Decision.DENY),
+            (
+                PermissionMode.AUTO,
+                Permission.SHELL_MUTATING,
+                FileScope.RESTRICTED,
+                Decision.DENY,
+            ),
             (
                 PermissionMode.AUTO,
                 Permission.SHELL_SAFE,
@@ -1222,6 +1246,7 @@ class TestPermissionMode:
             (Permission.READ, False),
             (Permission.SHELL_SAFE, False),
             (Permission.WRITE, True),
+            (Permission.SHELL_MUTATING, True),
             (Permission.SHELL_DANGEROUS, True),
         ],
     )

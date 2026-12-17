@@ -43,7 +43,8 @@ class Permission(Enum):
 
     READ = "read"               # side-effect-free reads (auto-approve)
     WRITE = "write"             # file mutations (confirm by default)
-    SHELL_SAFE = "shell_safe"   # safe shell commands — ls, git status, etc.
+    SHELL_SAFE = "shell_safe"   # read-only shell — ls, git status, etc.
+    SHELL_MUTATING = "shell_mutating"  # bounded shell writes — >, sed -i
     SHELL_DANGEROUS = "shell_dangerous"  # rm, sudo, curl, etc. (always confirm)  # noqa: E501
     INTERACT = "interact"       # asks the user — input, always paused
 
@@ -55,7 +56,11 @@ class Permission(Enum):
         about to be touched, and the checkpoint is what undoes it.
         ``READ``, ``SHELL_SAFE`` and ``INTERACT`` leave nothing to undo.
         """
-        return self in (Permission.WRITE, Permission.SHELL_DANGEROUS)
+        return self in (
+            Permission.WRITE,
+            Permission.SHELL_MUTATING,
+            Permission.SHELL_DANGEROUS,
+        )
 
 
 class FileScope(Enum):
@@ -76,11 +81,12 @@ class PermissionMode(Enum):
     """Permission gating policy for tool execution.
 
     ``MANUAL`` (the default) auto-approves READ + SHELL_SAFE and
-    requires confirmation for WRITE + SHELL_DANGEROUS.  ``AUTO``
-    additionally auto-approves WRITE, leaving only SHELL_DANGEROUS
-    to confirm.  Both apply to workspace files alone — a call that
-    reaches outside asks, whatever the mode.  An ``INTERACT`` call
-    asks in both modes: the pause is input, not a risk decision.
+    requires confirmation for WRITE + SHELL_MUTATING + SHELL_DANGEROUS.
+    ``AUTO`` additionally auto-approves WRITE + SHELL_MUTATING, leaving
+    only SHELL_DANGEROUS to confirm.  Both apply to workspace files alone
+    — a call that reaches outside asks, whatever the mode.  An
+    ``INTERACT`` call asks in both modes: the pause is input, not a risk
+    decision.
     """
 
     MANUAL = "manual"
@@ -405,10 +411,14 @@ class PermissionManager:
             return Decision.ASK
         if perm in (Permission.READ, Permission.SHELL_SAFE):
             return Decision.ALLOW
-        if perm is Permission.WRITE and mode is PermissionMode.AUTO:
+        if (
+            perm in (Permission.WRITE, Permission.SHELL_MUTATING)
+            and mode is PermissionMode.AUTO
+        ):
             return Decision.ALLOW
-        # WRITE under MANUAL, SHELL_DANGEROUS in both, and any tier a
-        # later tool introduces — a new tier has to ask before it may run.
+        # WRITE/SHELL_MUTATING under MANUAL, SHELL_DANGEROUS in both, and
+        # any tier a later tool introduces — a new tier has to ask before
+        # it may run.
         return Decision.ASK
 
     def blocked_message(self, tool: BaseTool, params: dict) -> str:

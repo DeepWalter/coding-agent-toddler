@@ -298,11 +298,17 @@ class TestBuiltinDiscovery:
             module.__name__.rsplit(".", 1)[-1]
             for module in load_builtin_tools()
         }
-        on_disk = {
-            path.stem
-            for path in Path(builtin.__file__).parent.glob("*.py")
-            if path.stem != "__init__" and not path.stem.startswith("_")
-        }
+        root = Path(builtin.__file__).parent
+        on_disk: set[str] = set()
+        for path in root.iterdir():
+            if path.is_dir() and (path / "__init__.py").is_file():
+                name = path.name
+            elif path.is_file() and path.suffix == ".py":
+                name = path.stem
+            else:
+                continue
+            if name != "__init__" and not name.startswith("_"):
+                on_disk.add(name)
         assert loaded == on_disk
 
     def test_private_modules_are_skipped(self):

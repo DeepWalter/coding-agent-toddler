@@ -68,7 +68,6 @@ class TestKnownShapes:
         "command",
         [
             "ls -la",
-            "cat file.txt > out.txt",
             "echo hi 2>&1",
             "git status",
             "git log -n5 --oneline",
@@ -126,6 +125,23 @@ class TestUnparseable:
     @pytest.mark.parametrize("command", ["", "   ", 'echo "unbalanced'])
     def test_dangerous(self, command):
         assert classify_command(command) is Permission.SHELL_DANGEROUS
+
+
+class TestMutatingTier:
+    """Recognized writes need confirmation in MANUAL but are not dangerous."""
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "cat file.txt > out.txt",
+            "echo hi > out.txt",
+            "touch newfile",
+            "mkdir newdir",
+            "sed -i 's/a/b/' file.txt",
+        ],
+    )
+    def test_mutating(self, command):
+        assert classify_command(command) is Permission.SHELL_MUTATING
 
 
 # ---------------------------------------------------------------------------
