@@ -626,13 +626,9 @@ class ToolManager:
         injected = dict(extra_params or {})
         injected["agent_state"] = state
         tool = self._registry.get(call.tool_name)
-        if tool is None or not decision.mutating:
-            return await self._executor.execute(
-                call,
-                mutating=decision.mutating,
-                extra_params=injected,
-            )
-        lock_paths = _lock_paths_for(tool, call)
+        lock_paths = _lock_paths_for(
+            tool, call, mutating=decision.mutating,
+        )
         async with self._path_locks.acquire(lock_paths):
             return await self._executor.execute(
                 call,
@@ -803,9 +799,11 @@ def _denied_result(call: ToolCall) -> ToolResult:
 
 
 def _lock_paths_for(
-    tool: BaseTool, call: ToolCall,
+    tool: BaseTool | None, call: ToolCall, *, mutating: bool,
 ) -> tuple[Path, ...] | None:
-    """The lock keys for a mutating *call*, or ``None`` for exclusive reach."""
+    """The lock keys for *call*: empty for no lock, ``None`` for exclusive."""
+    if tool is None or not mutating:
+        return ()
     try:
         paths = tool.get_lock_paths(**call.parameters)
     except Exception:

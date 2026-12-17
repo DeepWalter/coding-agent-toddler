@@ -137,6 +137,27 @@ async def test_table_allows_disjoint_siblings(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_table_empty_request_is_a_noop():
+    table = PathLockTable()
+    log: list[str] = []
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    holder = asyncio.create_task(
+        _hold(
+            table, None, "exclusive", log,
+            entered=entered, release=release,
+        ),
+    )
+    await asyncio.wait_for(entered.wait(), 5)
+
+    await asyncio.wait_for(_hold(table, [], "empty", log), 5)
+    assert log == ["enter:exclusive", "enter:empty", "exit:empty"]
+
+    release.set()
+    await asyncio.wait_for(holder, 5)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("exclusive_first", [True, False])
 async def test_table_exclusive_conflicts_with_specific(
     tmp_path, exclusive_first,

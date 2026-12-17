@@ -122,6 +122,9 @@ class PathLockTable:
             if paths is None
             else tuple(sorted(set(paths), key=str))
         )
+        if requested == ():
+            yield
+            return
         token = object()
         while self._conflicts(requested):
             await self._wait_for_change()
