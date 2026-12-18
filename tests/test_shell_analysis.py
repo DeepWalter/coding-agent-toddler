@@ -279,13 +279,143 @@ def test_git_commands_scope_repository(workspace, outside):
     assert commit.paths == (workspace.resolve(),)
 
 
-def test_sed_and_interpreters_are_incomplete(workspace):
-    sed = analyze_shell_command("sed -i 's/a/b/' a.txt", workspace)
-    assert sed.permission is Permission.SHELL_MUTATING
-    assert sed.mutating is True
-    assert sed.complete is False
-    assert (workspace / "a.txt").resolve() in sed.paths
+def test_sed_scripts_are_analyzed(workspace):
+    read = analyze_shell_command("sed 's/a/b/' a.txt", workspace)
+    assert read.permission is Permission.SHELL_SAFE
+    assert read.mutating is False
+    assert read.complete is True
+    assert read.paths == ((workspace / "a.txt").resolve(),)
 
+    in_place = analyze_shell_command("sed -i 's/a/b/' a.txt", workspace)
+    assert in_place.permission is Permission.SHELL_MUTATING
+    assert in_place.mutating is True
+    assert in_place.complete is True
+    assert in_place.paths == ((workspace / "a.txt").resolve(),)
+
+    expression = analyze_shell_command(
+        "sed -e 's/a/b/' -e 'w out.txt' a.txt", workspace,
+    )
+    assert expression.permission is Permission.SHELL_MUTATING
+    assert expression.complete is True
+    assert set(expression.paths) == {
+        (workspace / "a.txt").resolve(),
+        (workspace / "out.txt").resolve(),
+    }
+
+    read_file = analyze_shell_command("sed 'r other.txt' a.txt", workspace)
+    assert read_file.complete is True
+    assert set(read_file.paths) == {
+        (workspace / "a.txt").resolve(),
+        (workspace / "other.txt").resolve(),
+    }
+
+    write_flag = analyze_shell_command(
+        "sed 's/a/b/w out.txt' a.txt", workspace,
+    )
+    assert write_flag.mutating is True
+    assert write_flag.complete is True
+    assert (workspace / "out.txt").resolve() in write_flag.paths
+
+
+def test_sed_in_place_backups_are_paths(workspace):
+    analysis = analyze_shell_command(
+        "sed -i.bak 's/a/b/' a.txt", workspace,
+    )
+    assert analysis.complete is True
+    assert analysis.mutating is True
+    assert set(analysis.paths) == {
+        (workspace / "a.txt").resolve(),
+        (workspace / "a.txt.bak").resolve(),
+    }
+
+    long_flag = analyze_shell_command(
+        "sed --in-place=.orig 's/a/b/' a.txt", workspace,
+    )
+    assert long_flag.complete is True
+    assert set(long_flag.paths) == {
+        (workspace / "a.txt").resolve(),
+        (workspace / "a.txt.orig").resolve(),
+    }
+
+    bsd_suffix = analyze_shell_command(
+        "sed -i '' 's/a/b/' a.txt", workspace,
+    )
+    assert bsd_suffix.complete is True
+    assert bsd_suffix.paths == ((workspace / "a.txt").resolve(),)
+
+    bsd_extension = analyze_shell_command(
+        "sed -i .bak 's/a/b/' a.txt", workspace,
+    )
+    assert bsd_extension.complete is True
+    assert bsd_extension.mutating is True
+    assert set(bsd_extension.paths) == {
+        (workspace / "a.txt").resolve(),
+        (workspace / "a.txt.bak").resolve(),
+    }
+
+
+def test_sed_bsd_and_gnu_option_forms(workspace):
+    for command in (
+        "sed -l 's/a/b/' a.txt",
+        "sed -l 80 's/a/b/' a.txt",
+        "sed -a -e 's/a/b/' a.txt",
+        "sed -H -e 's/a/b/' a.txt",
+    ):
+        analysis = analyze_shell_command(command, workspace)
+        assert analysis.complete is True
+        assert analysis.permission is Permission.SHELL_SAFE
+        assert analysis.paths == ((workspace / "a.txt").resolve(),)
+
+
+def test_sed_script_files_are_read_and_scanned(workspace):
+    script = workspace / "fix.sed"
+    script.write_text("s/a/b/\n", encoding="utf-8")
+    read = analyze_shell_command("sed -f fix.sed a.txt", workspace)
+    assert read.permission is Permission.SHELL_SAFE
+    assert read.complete is True
+    assert set(read.paths) == {
+        script.resolve(),
+        (workspace / "a.txt").resolve(),
+    }
+
+    writer = workspace / "writer.sed"
+    writer.write_text("w out.txt\n", encoding="utf-8")
+    write = analyze_shell_command("sed -f writer.sed a.txt", workspace)
+    assert write.permission is Permission.SHELL_MUTATING
+    assert write.complete is True
+    assert (workspace / "out.txt").resolve() in write.paths
+
+    missing = analyze_shell_command(
+        "sed -f missing.sed a.txt", workspace,
+    )
+    assert missing.complete is False
+    assert missing.permission is Permission.SHELL_DANGEROUS
+
+
+def test_sed_execution_or_unknown_scripts_are_dangerous(workspace):
+    for command in (
+        "sed 'e ls' a.txt",
+        "sed 's/a/b/e' a.txt",
+        "sed 'foo' a.txt",
+        "sed 's/a/b' a.txt",
+    ):
+        analysis = analyze_shell_command(command, workspace)
+        assert analysis.complete is False
+        assert analysis.permission is Permission.SHELL_DANGEROUS
+
+    dynamic = analyze_shell_command("sed -e $S a.txt", workspace)
+    assert dynamic.complete is False
+    assert dynamic.permission is Permission.SHELL_DANGEROUS
+    assert dynamic.unresolved == ("$S",)
+
+    missing_input = analyze_shell_command(
+        "sed -i 's/a/b/'", workspace,
+    )
+    assert missing_input.complete is False
+    assert missing_input.mutating is True
+
+
+def test_interpreters_are_incomplete(workspace):
     awk = analyze_shell_command(
         "awk '{print $1}' a.txt", workspace,
     )
