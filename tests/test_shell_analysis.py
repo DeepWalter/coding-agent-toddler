@@ -160,6 +160,75 @@ def test_dynamic_expansion_is_incomplete_and_marks_external(workspace):
     assert _scope("cat $HOME/.env", workspace, workspace) is FileScope.EXTERNAL
 
 
+def test_literal_assignment_substitutes_in_simple_expansion(workspace):
+    plain = analyze_shell_command("FILE=file.txt; cat $FILE", workspace)
+    assert plain.complete is False
+    assert plain.unresolved == ()
+    assert (workspace / "file.txt").resolve() in plain.paths
+
+    quoted = analyze_shell_command('FILE=file.txt; cat "$FILE"', workspace)
+    assert (workspace / "file.txt").resolve() in quoted.paths
+
+    braced = analyze_shell_command("FILE=file.txt; cat ${FILE}", workspace)
+    assert (workspace / "file.txt").resolve() in braced.paths
+
+    redirect = analyze_shell_command(
+        "FILE=out.txt; echo hi > $FILE", workspace,
+    )
+    assert redirect.mutating is True
+    assert (workspace / "out.txt").resolve() in redirect.paths
+
+
+def test_assignment_chains_and_reassignment(workspace):
+    chained = analyze_shell_command("A=a.txt; B=$A; cat $B", workspace)
+    assert (workspace / "a.txt").resolve() in chained.paths
+
+    reassigned = analyze_shell_command(
+        "F=a.txt; F=b.txt; cat $F", workspace,
+    )
+    assert (workspace / "b.txt").resolve() in reassigned.paths
+    assert (workspace / "a.txt").resolve() not in reassigned.paths
+
+
+def test_prefix_assignment_is_not_substituted(workspace):
+    """A prefix assignment applies after argument expansion."""
+    analysis = analyze_shell_command(
+        "FILE=file.txt cat $FILE", workspace,
+    )
+    assert analysis.unresolved == ("$FILE",)
+    assert (workspace / "file.txt").resolve() not in analysis.paths
+
+
+def test_assignment_scope_is_respected(workspace):
+    conditional = analyze_shell_command(
+        "F=a.txt; if true; then F=b.txt; fi; cat $F", workspace,
+    )
+    assert conditional.unresolved == ("$F",)
+    assert (workspace / "b.txt").resolve() not in conditional.paths
+
+    subshell = analyze_shell_command(
+        "F=a.txt; echo $(F=b.txt; cat $F); cat $F", workspace,
+    )
+    assert (workspace / "a.txt").resolve() in subshell.paths
+    assert (workspace / "b.txt").resolve() in subshell.paths
+
+    unset = analyze_shell_command(
+        "F=a.txt; unset F; cat $F", workspace,
+    )
+    assert unset.unresolved == ("$F",)
+
+
+def test_non_literal_assignment_stays_dynamic(workspace):
+    for command in (
+        "F=$OTHER; cat $F",
+        'F="a b.txt"; cat $F',
+        "F=*.txt; cat $F",
+    ):
+        analysis = analyze_shell_command(command, workspace)
+        assert "$F" in analysis.unresolved
+        assert analysis.paths == ()
+
+
 def test_quoted_glob_is_a_literal_path(workspace):
     analysis = analyze_shell_command("touch '*.txt'", workspace)
 

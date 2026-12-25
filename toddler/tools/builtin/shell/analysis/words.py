@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 from tree_sitter import Node
 
 from toddler.tools.builtin.shell.analysis.models import Word
@@ -94,13 +96,76 @@ def _has_node_type(node: Node, types: set[str]) -> bool:
     return False
 
 
-def word_from_node(node: Node) -> Word:
+def _resolve_expansion(
+    node: Node, variables: Mapping[str, str] | None,
+) -> str | None:
+    """The literal value of a bare ``$NAME`` / ``${NAME}`` expansion."""
+    if not variables:
+        return None
+    if node.type not in {"simple_expansion", "expansion"}:
+        return None
+    name_node = next(
+        (child for child in node.children if child.type == "variable_name"),
+        None,
+    )
+    if name_node is None:
+        return None
+    if node.type == "expansion":
+        expected = "${" + node_text(name_node) + "}"
+        if node_text(node) != expected:
+            return None
+    return variables.get(node_text(name_node))
+
+
+def _resolve_string(
+    node: Node, raw: str, variables: Mapping[str, str] | None,
+) -> Word | None:
+    """A double-quoted string whose expansions all resolve, else ``None``."""
+    if not variables:
+        return None
+    parts: list[Word] = []
+    for child in node.children:
+        child_type = child.type
+        if child_type in {'"', "'"}:
+            continue
+        if child_type == "string_content":
+            parts.append(Word(
+                text=_decode_double_quoted(node_text(child)),
+                raw=node_text(child),
+                quoted=True,
+            ))
+            continue
+        if child_type in {"simple_expansion", "expansion"}:
+            value = _resolve_expansion(child, variables)
+            if value is None:
+                return None
+            parts.append(Word(text=value, raw=node_text(child), quoted=True))
+            continue
+        if child_type == "concatenation":
+            part = word_from_node(child, variables)
+            if part.dynamic:
+                return None
+            parts.append(part)
+            continue
+        return None
+    if not parts:
+        return Word(text="", raw=raw, quoted=True)
+    return Word(
+        text="".join(part.text for part in parts),
+        raw=raw,
+        quoted=True,
+    )
+
+
+def word_from_node(  # noqa: C901
+    node: Node, variables: Mapping[str, str] | None = None,
+) -> Word:
     raw = node_text(node)
     node_type = node.type
 
     if node_type == "command_name":
         parts = [
-            word_from_node(child)
+            word_from_node(child, variables)
             for child in node.children
             if child.type != "comment"
         ]
@@ -127,6 +192,9 @@ def word_from_node(node: Node) -> Word:
 
     if node_type == "string":
         if _has_node_type(node, _DYNAMIC_NODE_TYPES):
+            resolved = _resolve_string(node, raw, variables)
+            if resolved is not None:
+                return resolved
             return _dynamic_word(node, raw)
         inner = raw[1:-1] if len(raw) >= 2 and raw[0] == raw[-1] == '"' else raw
         return Word(
@@ -138,10 +206,20 @@ def word_from_node(node: Node) -> Word:
     if node_type in _DYNAMIC_NODE_TYPES or node_type in {
         "simple_expansion", "expansion",
     }:
+        value = _resolve_expansion(node, variables)
+        if value is not None:
+            return Word(
+                text=value,
+                raw=raw,
+                quoted=True,
+                glob=_raw_has_glob(value),
+            )
         return _dynamic_word(node, raw)
 
     if node_type == "concatenation":
-        parts = [word_from_node(child) for child in node.children]
+        parts = [
+            word_from_node(child, variables) for child in node.children
+        ]
         return _combine_words(parts, raw)
 
     if node_type in {"number", "integer", "file_descriptor"}:

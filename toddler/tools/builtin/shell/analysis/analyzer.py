@@ -75,6 +75,12 @@ _TRANSPARENT_NODE_TYPES = frozenset({
     "heredoc_start", "heredoc_body", "heredoc_content", "heredoc_end",
 })
 
+# Substitution nodes run their body in a child shell: assignments inside
+# bind in that scope but must not escape to the parent.
+_ISOLATED_SCOPE_TYPES = frozenset({
+    "command_substitution", "process_substitution",
+})
+
 
 class _Analyzer:
     def __init__(self, command: str, cwd: Path) -> None:
@@ -89,6 +95,7 @@ class _Analyzer:
         self._forbidden: str | None = None
         self._dangerous = False
         self._saw_command = False
+        self._vars: dict[str, str] = {}
 
     def _mark_incomplete(self, reason: str) -> None:
         self._complete = False
@@ -153,11 +160,24 @@ class _Analyzer:
         node is either transparent (containers, words, expansions) or
         unsupported syntax, which marks the command conservative and is
         still traversed so commands nested inside it are analyzed.
+
+        Simple literal assignments are remembered so a later ``$NAME``
+        resolves to the concrete word.  Whether an assignment binds is
+        read off the node's placement (:meth:`_assignment_binds`); scopes
+        that isolate environment changes (substitutions, pipelines) swap
+        ``_vars`` for a copy before descending and restore the captured
+        outer scope on return, and unsupported syntax clears the scope
+        afterward because the construct may have changed shell state.
         """
         node_type = node.type
+        outer_vars = self._vars
+        isolate = node_type in _ISOLATED_SCOPE_TYPES
+        pipeline = node_type == "pipeline"
+        unsupported = False
         if node_type == "&":
             self._mark_incomplete("background command")
             self._mark_forbidden("background execution (&)")
+            self._vars.clear()
         elif node_type == "command":
             self._analyze_command(node)
         elif node_type in _REDIRECT_NODE_TYPES:
@@ -165,12 +185,73 @@ class _Analyzer:
         elif node_type == "variable_assignment":
             self._mark_incomplete("variable assignment")
             self._mark_dangerous()
+            if self._assignment_binds(node):
+                self._bind_assignment(node)
+        elif isolate:
+            self._vars = dict(outer_vars)
         elif node.is_named and node_type not in _TRANSPARENT_NODE_TYPES:
             self._mark_incomplete(f"unsupported syntax: {node_type}")
             self._mark_dangerous()
             self._mutating = True
+            unsupported = True
         for child in node.children:
+            if pipeline:
+                self._vars = dict(outer_vars)
             self._walk(child)
+        if pipeline or isolate:
+            self._vars = outer_vars
+        if unsupported:
+            self._vars.clear()
+
+    def _assignment_binds(self, node: Node) -> bool:
+        """Whether *node* updates the variable map.
+
+        A prefix assignment on a command is invisible to that command's
+        own expansion and does not persist, so its parent ``command``
+        refuses it.  Anything under unsupported syntax may not run, may
+        run repeatedly, or may alter shell state in ways not modeled, so
+        it is not bound either.  A substitution boundary starts a fresh
+        scope whose copy the walker already isolates — an assignment
+        inside it binds normally.
+        """
+        current = node.parent
+        while current is not None:
+            if current.type == "command":
+                return False
+            if current.type in _ISOLATED_SCOPE_TYPES:
+                return True
+            if (
+                current.is_named
+                and current.type not in _TRANSPARENT_NODE_TYPES
+            ):
+                return False
+            current = current.parent
+        return True
+
+    def _bind_assignment(self, node: Node) -> None:
+        """Remember a standalone literal assignment for ``$NAME`` expansion."""
+        name_node = node.child_by_field_name("name")
+        if name_node is None:
+            return
+        name = node_text(name_node)
+        value_node = node.child_by_field_name("value")
+        if value_node is None:
+            self._vars.pop(name, None)
+            return
+        value = word_from_node(value_node, self._vars)
+        if (
+            value.dynamic
+            or value.glob
+            or not value.text
+            or value.text.startswith("~")
+            or any(
+                char.isspace() or char in "*?["
+                for char in value.text
+            )
+        ):
+            self._vars.pop(name, None)
+            return
+        self._vars[name] = value.text
 
     # ------------------------------------------------------------------
     # Commands
@@ -214,7 +295,7 @@ class _Analyzer:
             self._mark_dangerous()
             return
 
-        command_word = word_from_node(name_node)
+        command_word = word_from_node(name_node, self._vars)
         if command_word.dynamic:
             self._mark_incomplete("dynamic command name")
             self._mark_dangerous()
@@ -226,7 +307,9 @@ class _Analyzer:
         if base in _FORBIDDEN_COMMANDS:
             self._mark_forbidden(f"background command '{base}'")
 
-        words = [word_from_node(child) for child in argument_nodes]
+        words = [
+            word_from_node(child, self._vars) for child in argument_nodes
+        ]
         has_substitution = any(word.substitution for word in words)
         if has_substitution:
             self._mark_dangerous()
@@ -300,7 +383,7 @@ class _Analyzer:
                 (child for child in node.children if child.is_named), None,
             )
             if destination is not None:
-                word = word_from_node(destination)
+                word = word_from_node(destination, self._vars)
                 if word.substitution:
                     self._mark_dangerous()
                     self._mark_incomplete("redirect substitution")
@@ -327,7 +410,7 @@ class _Analyzer:
                 return
             if node_text(destination) == "-":
                 return
-        word = word_from_node(destination)
+        word = word_from_node(destination, self._vars)
         if word.substitution:
             self._mark_dangerous()
             self._mark_incomplete("redirect substitution")
