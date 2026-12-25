@@ -23,6 +23,10 @@ class ShellAnalysis:
     names the first gap.  ``unresolved`` holds raw dynamic tokens that
     could not be resolved to concrete paths.  ``cwd`` is the resolved
     working directory, or the original value if it could not be resolved.
+    ``forbidden`` names a banned construct the command uses (background
+    execution); when set, ``permission`` is
+    :attr:`~toddler.tools.policy.Permission.SHELL_FORBIDDEN` and the
+    other fields describe the command it would have run.
     """
 
     permission: Permission
@@ -32,6 +36,7 @@ class ShellAnalysis:
     unresolved: tuple[str, ...] = ()
     cwd: Path | None = None
     reason: str | None = None
+    forbidden: str | None = None
 
 
 @dataclass(frozen=True)

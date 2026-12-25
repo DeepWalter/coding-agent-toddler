@@ -84,6 +84,8 @@ class Shell(BaseTool):
     - ``SHELL_SAFE`` — read-only / introspection commands (auto-approved)
     - ``SHELL_MUTATING`` — bounded writes (confirm by default, auto in AUTO)
     - ``SHELL_DANGEROUS`` — everything else (always requires confirmation)
+    - ``SHELL_FORBIDDEN`` — backgrounding and detaching constructs, refused
+      outright with no approval prompt
 
     Output is truncated to a configurable maximum length to prevent
     flooding the context window.
@@ -142,6 +144,16 @@ class Shell(BaseTool):
             return Permission.SHELL_DANGEROUS
         return classify_command(command)
 
+    def forbidden_reason(self, **kwargs) -> str | None:
+        """Why a command is refused outright — e.g. backgrounding."""
+        analysis = self._analyze(kwargs)
+        if analysis.forbidden is None:
+            return None
+        return (
+            f"{analysis.forbidden}; background commands are not allowed — "
+            "run the command in the foreground"
+        )
+
     # ------------------------------------------------------------------
     # File scope (dynamic — based on the command string)
     # ------------------------------------------------------------------
@@ -187,6 +199,18 @@ class Shell(BaseTool):
                 success=False,
                 output="",
                 error=f"Working directory does not exist: {cwd}",
+            )
+
+        reason = self.forbidden_reason(command=command, working_dir=working_dir)
+        if reason is not None:
+            return ToolResult(
+                tool_name=self.name,
+                success=False,
+                output="",
+                error=(
+                    f"Blocked: {self.summarize_call(command=command)} — "
+                    f"{reason}. The call was not executed."
+                ),
             )
 
         effective_timeout = (

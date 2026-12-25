@@ -15,7 +15,13 @@ import pytest
 
 from toddler.tools.builtin.shell import Shell, classify_command
 from toddler.tools.builtin.shell.tool import _run_command
-from toddler.tools.policy import Permission
+from toddler.tools.policy import (
+    Decision,
+    FileScope,
+    Permission,
+    PermissionManager,
+    PermissionMode,
+)
 
 # ---------------------------------------------------------------------------
 # Chaining
@@ -171,6 +177,94 @@ class TestShellTool:
 
         assert result.success
         assert result.output == "one\ntwo"
+
+    async def test_a_forbidden_command_is_refused_without_spawning(
+        self, tmp_path,
+    ):
+        marker = tmp_path / "marker"
+        result = await Shell().execute(
+            command=f"touch {marker} &", working_dir=str(tmp_path),
+        )
+
+        assert not result.success
+        assert "Blocked" in result.error
+        assert "background" in result.error
+        assert not marker.exists()
+
+
+# ---------------------------------------------------------------------------
+# Forbidden tier — backgrounding and detaching constructs
+# ---------------------------------------------------------------------------
+
+
+class TestForbiddenTier:
+    """Commands that outlive or escape the foreground shell are banned."""
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "ls &",
+            "sleep 5 &",
+            "ls && rm x &",
+            "sleep 5 | cat &",
+            "nohup sleep 5",
+            "setsid sleep 5",
+            "/usr/bin/nohup sleep 5",
+            "disown -a",
+            "bg",
+            "coproc sleep 5",
+            "(sleep 5 &)",
+            "{ sleep 5 & }",
+            "if true; then sleep 5 & fi",
+            "echo $(sleep 5 &)",
+            "echo $(nohup sleep 5)",
+            "echo `nohup sleep 5`",
+            "echo $(cat $(nohup sleep 5))",
+            "cat <(nohup sleep 5)",
+            "x=$(nohup sleep 5)",
+            "echo x > $(nohup sleep 5)",
+        ],
+    )
+    def test_forbidden(self, command):
+        assert classify_command(command) is Permission.SHELL_FORBIDDEN
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "echo hi 2>&1",
+            "echo hi &>/dev/null",
+            'echo "a & b"',
+        ],
+    )
+    def test_redirections_and_quoted_ampersands_are_not_backgrounding(
+        self, command,
+    ):
+        assert classify_command(command) is not Permission.SHELL_FORBIDDEN
+
+    def test_reason_names_the_banned_construct(self):
+        tool = Shell()
+        assert "nohup" in tool.forbidden_reason(command="nohup sleep 5")
+        assert "background" in tool.forbidden_reason(command="sleep 5 &")
+        assert tool.forbidden_reason(command="ls -la") is None
+
+    @pytest.mark.parametrize("mode", list(PermissionMode))
+    @pytest.mark.parametrize("scope", list(FileScope))
+    def test_denied_in_every_mode_and_scope(self, mode, scope):
+        decision = PermissionManager().decide(
+            Permission.SHELL_FORBIDDEN, scope, mode,
+        )
+        assert decision is Decision.DENY
+
+    def test_blocked_message_names_the_banned_construct(self):
+        message = PermissionManager().blocked_message(
+            Shell(),
+            {"command": "sleep 5 &"},
+            permission=Permission.SHELL_FORBIDDEN,
+        )
+
+        assert "Blocked" in message
+        assert "background" in message
+        assert "cannot be approved" in message
 
 
 # ---------------------------------------------------------------------------

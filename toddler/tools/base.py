@@ -302,6 +302,20 @@ class BaseTool(ABC):
         """
         return self.permission
 
+    def forbidden_reason(self, **kwargs) -> str | None:  # noqa: ARG002
+        """Why this call is refused outright, or ``None`` if it is not.
+
+        A call is refused outright when its tier is
+        :attr:`~toddler.tools.policy.Permission.SHELL_FORBIDDEN`; the
+        permission manager turns that tier into
+        :attr:`~toddler.tools.policy.Decision.DENY` and asks this for the
+        sentence that tells the model what was banned.  Most tools have
+        no forbidden form and keep the default; tools that classify per
+        call (``Shell``) read it out of the same analysis that produced
+        the tier.
+        """
+        return None
+
     # ------------------------------------------------------------------
     # File paths
     # ------------------------------------------------------------------

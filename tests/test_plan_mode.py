@@ -1233,6 +1233,32 @@ class TestPermissionMode:
                 FileScope.RESTRICTED,
                 Decision.DENY,
             ),
+            # A forbidden call is refused outright in every mode and
+            # scope — it is banned, not asked about.
+            (
+                PermissionMode.MANUAL,
+                Permission.SHELL_FORBIDDEN,
+                FileScope.WORKSPACE,
+                Decision.DENY,
+            ),
+            (
+                PermissionMode.AUTO,
+                Permission.SHELL_FORBIDDEN,
+                FileScope.WORKSPACE,
+                Decision.DENY,
+            ),
+            (
+                PermissionMode.AUTO,
+                Permission.SHELL_FORBIDDEN,
+                FileScope.EXTERNAL,
+                Decision.DENY,
+            ),
+            (
+                PermissionMode.AUTO,
+                Permission.SHELL_FORBIDDEN,
+                FileScope.RESTRICTED,
+                Decision.DENY,
+            ),
         ],
     )
     def test_decide(self, mode, perm, scope, expected):
@@ -1248,6 +1274,7 @@ class TestPermissionMode:
             (Permission.WRITE, True),
             (Permission.SHELL_MUTATING, True),
             (Permission.SHELL_DANGEROUS, True),
+            (Permission.SHELL_FORBIDDEN, False),
         ],
     )
     def test_is_mutating(self, perm, expected):

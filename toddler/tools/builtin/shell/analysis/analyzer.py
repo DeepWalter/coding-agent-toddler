@@ -52,6 +52,26 @@ _OPERATOR_TOKENS = {
     ";", "&&", "||", "|", "|&", "&", "(", ")", "{", "}", "\n",
 }
 
+# Commands that detach a process from the foreground shell.  Their whole
+# point is to outlive the call or move the process out of reach, which the
+# tool's timeout and process-group cleanup cannot cover.
+_FORBIDDEN_COMMANDS = {"bg", "coproc", "disown", "nohup", "setsid"}
+
+# Substitution nodes whose bodies are shell commands.
+_SUBSTITUTION_NODE_TYPES = {"command_substitution", "process_substitution"}
+
+
+def _contains_background_operator(node: Node) -> bool:
+    """Whether *node* has a background ``&`` token anywhere beneath it.
+
+    A top-level ``&`` is a sibling of the command inside a list or
+    program; nested ones — in a subshell, a compound statement, or a
+    command substitution — live inside the node being analyzed.
+    """
+    if node.type == "&":
+        return True
+    return any(_contains_background_operator(child) for child in node.children)
+
 
 class _Analyzer:
     def __init__(self, command: str, cwd: Path) -> None:
@@ -63,6 +83,7 @@ class _Analyzer:
         self._mutating = False
         self._complete = True
         self._reason: str | None = None
+        self._forbidden: str | None = None
         self._dangerous = False
         self._saw_command = False
 
@@ -70,6 +91,10 @@ class _Analyzer:
         self._complete = False
         if self._reason is None:
             self._reason = reason
+
+    def _mark_forbidden(self, reason: str) -> None:
+        if self._forbidden is None:
+            self._forbidden = reason
 
     def _mark_dangerous(self) -> None:
         self._dangerous = True
@@ -92,7 +117,9 @@ class _Analyzer:
             self._mark_dangerous()
             if not root.has_error and self._command.strip():
                 self._mark_incomplete("no command")
-        if self._dangerous:
+        if self._forbidden is not None:
+            permission = Permission.SHELL_FORBIDDEN
+        elif self._dangerous:
             permission = Permission.SHELL_DANGEROUS
         elif self._mutating:
             permission = Permission.SHELL_MUTATING
@@ -107,6 +134,7 @@ class _Analyzer:
             unresolved=tuple(dict.fromkeys(self._unresolved)),
             cwd=cwd_value,
             reason=self._reason,
+            forbidden=self._forbidden,
         )
 
     # ------------------------------------------------------------------
@@ -138,6 +166,7 @@ class _Analyzer:
         if node_type == "variable_assignment":
             self._mark_incomplete("variable assignment")
             self._mark_dangerous()
+            self._analyze_substitutions_in(node)
             return
         self._analyze_unsupported(node)
 
@@ -148,6 +177,7 @@ class _Analyzer:
                 continue
             if child_type == "&":
                 self._mark_incomplete("background command")
+                self._mark_forbidden("background execution (&)")
                 continue
             if child_type in _OPERATOR_TOKENS:
                 continue
@@ -184,6 +214,8 @@ class _Analyzer:
                 self._analyze_node(child)
             elif child_type in _REDIRECT_NODE_TYPES:
                 self._apply_redirect(child)
+            elif child_type == "&":
+                self._mark_forbidden("background execution (&)")
             elif child.children:
                 self._walk_commands(child)
 
@@ -193,6 +225,8 @@ class _Analyzer:
 
     def _analyze_command(self, node: Node) -> None:  # noqa: C901
         self._saw_command = True
+        if _contains_background_operator(node):
+            self._mark_forbidden("background execution (&)")
         name_node = node.child_by_field_name("name")
         if name_node is None:
             name_node = next(
@@ -229,6 +263,15 @@ class _Analyzer:
             self._mark_dangerous()
             return
 
+        # Commands embedded in substitutions are opaque to word decoding
+        # but still run: analyze them so their effects, paths, and bans
+        # count for the whole command.
+        self._analyze_substitutions_in(name_node)
+        for argument in argument_nodes:
+            self._analyze_substitutions_in(argument)
+        for assignment in assignments:
+            self._analyze_substitutions_in(assignment)
+
         command_word = word_from_node(name_node)
         if command_word.dynamic:
             self._mark_incomplete("dynamic command name")
@@ -238,6 +281,8 @@ class _Analyzer:
             return
         command_text = command_word.text
         base = command_text.rsplit("/", 1)[-1]
+        if base in _FORBIDDEN_COMMANDS:
+            self._mark_forbidden(f"background command '{base}'")
 
         words = [word_from_node(child) for child in argument_nodes]
         has_substitution = any(word.substitution for word in words)
@@ -268,6 +313,34 @@ class _Analyzer:
             self._mark_incomplete(effect.reason or f"unsupported {base}")
         for word in effect.paths:
             self._record_word(word)
+
+    # ------------------------------------------------------------------
+    # Substitutions
+    # ------------------------------------------------------------------
+
+    def _analyze_substitutions_in(self, node: Node) -> None:
+        """Analyze commands embedded in substitutions under *node*.
+
+        A substitution is opaque to :func:`word_from_node` — the outer
+        command gets a dynamic word — but the shell still runs whatever
+        is inside it.  Each substitution boundary is crossed into, and
+        the commands inside analyze their own nested substitutions, so
+        the recursion visits each embedded command exactly once.
+        """
+        if node.type in _SUBSTITUTION_NODE_TYPES:
+            self._analyze_substitution(node)
+            return
+        for child in node.children:
+            self._analyze_substitutions_in(child)
+
+    def _analyze_substitution(self, node: Node) -> None:
+        """Analyze the statements inside one ``$(...)`` or ``<(...)``."""
+        for child in node.children:
+            if child.type == "&":
+                self._mark_incomplete("background command")
+                self._mark_forbidden("background execution (&)")
+            elif child.is_named:
+                self._analyze_node(child)
 
     # ------------------------------------------------------------------
     # Path recording and redirections
@@ -305,6 +378,7 @@ class _Analyzer:
             self._unresolved.append(str(path))
 
     def _apply_redirect(self, node: Node) -> None:
+        self._analyze_substitutions_in(node)
         if node.type == "heredoc_redirect":
             self._mark_incomplete("heredoc")
             return

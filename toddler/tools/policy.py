@@ -46,6 +46,7 @@ class Permission(Enum):
     SHELL_SAFE = "shell_safe"   # read-only shell — ls, git status, etc.
     SHELL_MUTATING = "shell_mutating"  # bounded shell writes — >, sed -i
     SHELL_DANGEROUS = "shell_dangerous"  # rm, sudo, curl, etc. (always confirm)  # noqa: E501
+    SHELL_FORBIDDEN = "shell_forbidden"  # banned — refused outright, no prompt
     INTERACT = "interact"       # asks the user — input, always paused
 
     @property
@@ -54,7 +55,8 @@ class Permission(Enum):
 
         These are the tiers a checkpoint is taken before: something is
         about to be touched, and the checkpoint is what undoes it.
-        ``READ``, ``SHELL_SAFE`` and ``INTERACT`` leave nothing to undo.
+        ``READ``, ``SHELL_SAFE``, ``SHELL_FORBIDDEN`` and ``INTERACT``
+        leave nothing to undo — the forbidden tier never runs at all.
         """
         return self in (
             Permission.WRITE,
@@ -86,7 +88,8 @@ class PermissionMode(Enum):
     only SHELL_DANGEROUS to confirm.  Both apply to workspace files alone
     — a call that reaches outside asks, whatever the mode.  An
     ``INTERACT`` call asks in both modes: the pause is input, not a risk
-    decision.
+    decision.  A ``SHELL_FORBIDDEN`` call is refused outright in both
+    modes, whatever its scope — it is banned, not a question.
     """
 
     MANUAL = "manual"
@@ -391,18 +394,22 @@ class PermissionManager:
         This is the **single source of truth** for the gating policy —
         no mirrored logic to keep in sync.
 
-        An ``INTERACT`` call is read first and asks whatever the mode
-        and scope: the pause is input, not a risk decision — the call
-        reads the user, not the filesystem.  Otherwise scope is read
-        first.  A restricted file is refused whatever the tier and
-        whatever the mode — ``READ`` included, ``AUTO`` included — and
-        no approval lifts it: it is policy, not a question.  Reaching
-        outside the workspace is never automatic either, though for a
-        different reason: how far past the ground the agent was given is
-        the user's decision to make, and the answer to an unmade
-        decision is to ask.  Inside the workspace the tiers hold, with
-        ``AUTO`` adding ``WRITE``.
+        A ``SHELL_FORBIDDEN`` tier is refused first of all, whatever the
+        scope and mode: the construct is banned, not asked about, and no
+        approval lifts it.  An ``INTERACT`` call is read next and asks
+        whatever the mode and scope: the pause is input, not a risk
+        decision — the call reads the user, not the filesystem.
+        Otherwise scope is read first.  A restricted file is refused
+        whatever the tier and whatever the mode — ``READ`` included,
+        ``AUTO`` included — and no approval lifts it: it is policy, not a
+        question.  Reaching outside the workspace is never automatic
+        either, though for a different reason: how far past the ground
+        the agent was given is the user's decision to make, and the
+        answer to an unmade decision is to ask.  Inside the workspace
+        the tiers hold, with ``AUTO`` adding ``WRITE``.
         """
+        if perm is Permission.SHELL_FORBIDDEN:
+            return Decision.DENY
         if perm is Permission.INTERACT:
             return Decision.ASK
         if scope is FileScope.RESTRICTED:
@@ -421,14 +428,28 @@ class PermissionManager:
         # it may run.
         return Decision.ASK
 
-    def blocked_message(self, tool: BaseTool, params: dict) -> str:
-        """What a call refused by the restricted policy reports.
+    def blocked_message(
+        self,
+        tool: BaseTool,
+        params: dict,
+        *,
+        permission: Permission | None = None,
+    ) -> str:
+        """What a call refused with :attr:`Decision.DENY` reports.
 
         It reaches the model as the call's result and stays in the
-        transcript, so it names the path that was refused and says that
-        retrying is pointless — a bare refusal invites the same call,
-        spelled differently.
+        transcript, so it names what was refused and says that retrying
+        is pointless — a bare refusal invites the same call, spelled
+        differently.  A ``SHELL_FORBIDDEN`` call is refused by tier: the
+        tool names the banned construct, since there is no path to name.
         """
+        if permission is Permission.SHELL_FORBIDDEN:
+            reason = tool.forbidden_reason(**params) or "forbidden by policy"
+            return (
+                f"Blocked: {tool.summarize_call(**params)} is forbidden: "
+                f"{reason}. The call was not executed and cannot be "
+                "approved — tell the user what you need to do instead."
+            )
         match = self.scope_policy.restricted_match(
             tool.get_scope_paths(**params)
         )

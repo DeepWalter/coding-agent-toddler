@@ -190,6 +190,31 @@ def test_restricted_path_is_detected(workspace):
     )
     assert PermissionManager(policy).classify(paths) is FileScope.RESTRICTED
 
+    nested = Shell().get_scope_paths(
+        command="echo $(cat .env)", working_dir=str(workspace),
+    )
+    assert (
+        PermissionManager(policy).classify(nested) is FileScope.RESTRICTED
+    )
+
+
+def test_substitution_commands_are_analyzed_recursively(workspace):
+    read = analyze_shell_command("echo $(cat a.txt)", workspace)
+
+    assert read.complete is False
+    assert read.forbidden is None
+    assert (workspace / "a.txt").resolve() in read.paths
+
+    mutating = analyze_shell_command("echo $(touch a.txt)", workspace)
+
+    assert mutating.complete is False
+    assert mutating.mutating is True
+    assert (workspace / "a.txt").resolve() in mutating.paths
+
+    nested = analyze_shell_command("echo $(cat $(cat b.txt))", workspace)
+
+    assert (workspace / "b.txt").resolve() in nested.paths
+
 
 def test_parse_error_and_empty_are_dangerous_and_incomplete(workspace):
     for command in ("cat 'unclosed", "", "   "):

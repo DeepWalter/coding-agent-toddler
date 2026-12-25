@@ -702,14 +702,16 @@ class ToolManager:
             ), CallEffect.CONTINUE
 
         if decision.decision is Decision.DENY:
-            logger.warning("Blocked restricted call: %s", call.tool_name)
+            logger.warning("Blocked call: %s", call.tool_name)
             return ToolResult(
                 tool_id=call.tool_id,
                 tool_name=call.tool_name,
                 success=False,
                 output="",
                 error=self._permission_manager.blocked_message(
-                    tool, call.parameters
+                    tool,
+                    call.parameters,
+                    permission=decision.permission,
                 ),
             ), CallEffect.CONTINUE
 
