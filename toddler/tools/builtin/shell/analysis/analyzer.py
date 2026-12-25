@@ -32,7 +32,9 @@ __all__ = [
 
 _LANGUAGE = Language(tree_sitter_bash.language())
 
-_REDIRECT_NODE_TYPES = {"file_redirect", "heredoc_redirect"}
+_REDIRECT_NODE_TYPES = {
+    "file_redirect", "heredoc_redirect", "herestring_redirect",
+}
 
 # Redirection operators whose destination is a file path.
 _WRITE_REDIRECT_OPS = {">", ">>", ">|", "&>", "&>>", "<>"}
@@ -48,29 +50,30 @@ _REDIRECT_OPERATORS = (
     | {"<<", "<<-"}
 )
 
-_OPERATOR_TOKENS = {
-    ";", "&&", "||", "|", "|&", "&", "(", ")", "{", "}", "\n",
-}
-
 # Commands that detach a process from the foreground shell.  Their whole
 # point is to outlive the call or move the process out of reach, which the
 # tool's timeout and process-group cleanup cannot cover.
 _FORBIDDEN_COMMANDS = {"bg", "coproc", "disown", "nohup", "setsid"}
 
-# Substitution nodes whose bodies are shell commands.
-_SUBSTITUTION_NODE_TYPES = {"command_substitution", "process_substitution"}
-
-
-def _contains_background_operator(node: Node) -> bool:
-    """Whether *node* has a background ``&`` token anywhere beneath it.
-
-    A top-level ``&`` is a sibling of the command inside a list or
-    program; nested ones — in a subshell, a compound statement, or a
-    command substitution — live inside the node being analyzed.
-    """
-    if node.type == "&":
-        return True
-    return any(_contains_background_operator(child) for child in node.children)
+# Named node kinds the walker passes through: containers, words and
+# expansions, and heredoc pieces.  Any other named node that is not
+# handled specially is unsupported syntax — conservative, so a construct
+# the analyzer has not modeled still marks the command dangerous.
+_TRANSPARENT_NODE_TYPES = frozenset({
+    # Statement containers
+    "program", "list", "pipeline", "redirected_statement", "comment",
+    # Words, expansions, and expressions
+    "command_name", "word", "number", "string", "string_content",
+    "raw_string", "ansi_c_string", "translated_string", "concatenation",
+    "simple_expansion", "expansion", "brace_expression",
+    "arithmetic_expansion", "command_substitution", "process_substitution",
+    "regex", "extglob_pattern", "array", "subscript", "variable_name",
+    "special_variable_name", "file_descriptor", "test_operator",
+    "unary_expression", "binary_expression", "postfix_expression",
+    "parenthesized_expression", "ternary_expression",
+    # Heredoc pieces
+    "heredoc_start", "heredoc_body", "heredoc_content", "heredoc_end",
+})
 
 
 class _Analyzer:
@@ -112,7 +115,7 @@ class _Analyzer:
         else:
             if self._cwd is None:
                 self._mark_incomplete("invalid working directory")
-            self._analyze_node(root)
+            self._walk(root)
         if not self._saw_command:
             self._mark_dangerous()
             if not root.has_error and self._command.strip():
@@ -141,83 +144,33 @@ class _Analyzer:
     # AST walking
     # ------------------------------------------------------------------
 
-    def _analyze_node(self, node: Node) -> None:
+    def _walk(self, node: Node) -> None:  # noqa: C901
+        """Recursively visit every node, handling the ones that carry meaning.
+
+        ``command`` nodes and redirect nodes are the only places effects,
+        paths, and command-level permission come from; ``&`` tokens and
+        ``variable_assignment`` nodes contribute flags; every other named
+        node is either transparent (containers, words, expansions) or
+        unsupported syntax, which marks the command conservative and is
+        still traversed so commands nested inside it are analyzed.
+        """
         node_type = node.type
-        if node_type in {"comment"}:
-            return
-        if node_type == "program":
-            self._analyze_sequence(node)
-            return
-        if node_type == "list":
-            self._analyze_sequence(node)
-            return
-        if node_type == "pipeline":
-            self._analyze_sequence(node)
-            return
-        if node_type == "redirected_statement":
-            self._analyze_redirected_statement(node)
-            return
-        if node_type == "command":
+        if node_type == "&":
+            self._mark_incomplete("background command")
+            self._mark_forbidden("background execution (&)")
+        elif node_type == "command":
             self._analyze_command(node)
-            return
-        if node_type in _REDIRECT_NODE_TYPES:
+        elif node_type in _REDIRECT_NODE_TYPES:
             self._apply_redirect(node)
-            return
-        if node_type == "variable_assignment":
+        elif node_type == "variable_assignment":
             self._mark_incomplete("variable assignment")
             self._mark_dangerous()
-            self._analyze_substitutions_in(node)
-            return
-        self._analyze_unsupported(node)
-
-    def _analyze_sequence(self, node: Node) -> None:
+        elif node.is_named and node_type not in _TRANSPARENT_NODE_TYPES:
+            self._mark_incomplete(f"unsupported syntax: {node_type}")
+            self._mark_dangerous()
+            self._mutating = True
         for child in node.children:
-            child_type = child.type
-            if child_type == "comment":
-                continue
-            if child_type == "&":
-                self._mark_incomplete("background command")
-                self._mark_forbidden("background execution (&)")
-                continue
-            if child_type in _OPERATOR_TOKENS:
-                continue
-            if child_type in _REDIRECT_NODE_TYPES:
-                self._apply_redirect(child)
-                continue
-            self._analyze_node(child)
-
-    def _analyze_redirected_statement(self, node: Node) -> None:
-        body = node.child_by_field_name("body")
-        for child in node.children:
-            if child.type in _REDIRECT_NODE_TYPES:
-                self._apply_redirect(child)
-        if body is not None:
-            self._analyze_node(body)
-        else:
-            self._walk_commands(node)
-
-    def _analyze_unsupported(self, node: Node) -> None:
-        self._mark_incomplete(f"unsupported syntax: {node.type}")
-        self._mark_dangerous()
-        self._mutating = True
-        self._walk_commands(node)
-
-    def _walk_commands(self, node: Node) -> None:
-        for child in node.children:
-            child_type = child.type
-            if child_type == "comment":
-                continue
-            if child_type in {
-                "command", "redirected_statement", "pipeline", "list",
-                "program",
-            }:
-                self._analyze_node(child)
-            elif child_type in _REDIRECT_NODE_TYPES:
-                self._apply_redirect(child)
-            elif child_type == "&":
-                self._mark_forbidden("background execution (&)")
-            elif child.children:
-                self._walk_commands(child)
+            self._walk(child)
 
     # ------------------------------------------------------------------
     # Commands
@@ -225,8 +178,6 @@ class _Analyzer:
 
     def _analyze_command(self, node: Node) -> None:  # noqa: C901
         self._saw_command = True
-        if _contains_background_operator(node):
-            self._mark_forbidden("background execution (&)")
         name_node = node.child_by_field_name("name")
         if name_node is None:
             name_node = next(
@@ -246,8 +197,8 @@ class _Analyzer:
         for index, child in enumerate(node.children):
             field = node.field_name_for_child(index)
             if child.type in _REDIRECT_NODE_TYPES:
-                self._apply_redirect(child)
-            elif field == "argument":
+                continue
+            if field == "argument":
                 argument_nodes.append(child)
             elif (
                 child is name_node
@@ -262,15 +213,6 @@ class _Analyzer:
             self._mark_incomplete("missing command name")
             self._mark_dangerous()
             return
-
-        # Commands embedded in substitutions are opaque to word decoding
-        # but still run: analyze them so their effects, paths, and bans
-        # count for the whole command.
-        self._analyze_substitutions_in(name_node)
-        for argument in argument_nodes:
-            self._analyze_substitutions_in(argument)
-        for assignment in assignments:
-            self._analyze_substitutions_in(assignment)
 
         command_word = word_from_node(name_node)
         if command_word.dynamic:
@@ -315,34 +257,6 @@ class _Analyzer:
             self._record_word(word)
 
     # ------------------------------------------------------------------
-    # Substitutions
-    # ------------------------------------------------------------------
-
-    def _analyze_substitutions_in(self, node: Node) -> None:
-        """Analyze commands embedded in substitutions under *node*.
-
-        A substitution is opaque to :func:`word_from_node` — the outer
-        command gets a dynamic word — but the shell still runs whatever
-        is inside it.  Each substitution boundary is crossed into, and
-        the commands inside analyze their own nested substitutions, so
-        the recursion visits each embedded command exactly once.
-        """
-        if node.type in _SUBSTITUTION_NODE_TYPES:
-            self._analyze_substitution(node)
-            return
-        for child in node.children:
-            self._analyze_substitutions_in(child)
-
-    def _analyze_substitution(self, node: Node) -> None:
-        """Analyze the statements inside one ``$(...)`` or ``<(...)``."""
-        for child in node.children:
-            if child.type == "&":
-                self._mark_incomplete("background command")
-                self._mark_forbidden("background execution (&)")
-            elif child.is_named:
-                self._analyze_node(child)
-
-    # ------------------------------------------------------------------
     # Path recording and redirections
     # ------------------------------------------------------------------
 
@@ -377,10 +291,19 @@ class _Analyzer:
         except (OSError, RuntimeError, ValueError):
             self._unresolved.append(str(path))
 
-    def _apply_redirect(self, node: Node) -> None:
-        self._analyze_substitutions_in(node)
+    def _apply_redirect(self, node: Node) -> None:  # noqa: C901
         if node.type == "heredoc_redirect":
             self._mark_incomplete("heredoc")
+            return
+        if node.type == "herestring_redirect":
+            destination = next(
+                (child for child in node.children if child.is_named), None,
+            )
+            if destination is not None:
+                word = word_from_node(destination)
+                if word.substitution:
+                    self._mark_dangerous()
+                    self._mark_incomplete("redirect substitution")
             return
         destination = node.child_by_field_name("destination")
         if destination is None:

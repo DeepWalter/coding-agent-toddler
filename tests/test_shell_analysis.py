@@ -474,6 +474,40 @@ def test_heredoc_is_incomplete(workspace):
     assert analysis.complete is False
 
 
+def test_herestring_is_not_a_file_path(workspace):
+    literal = analyze_shell_command('cat <<< "hi"', workspace)
+    assert literal.complete is True
+    assert literal.permission is Permission.SHELL_SAFE
+    assert literal.paths == ()
+
+    substituted = analyze_shell_command('cat <<< "$(ls)"', workspace)
+    assert substituted.complete is False
+    assert substituted.permission is Permission.SHELL_DANGEROUS
+
+
+def test_unsupported_compounds_are_conservative_but_walked(workspace):
+    for command in (
+        "if true; then echo hi; fi",
+        "for f in a b; do echo $f; done",
+        "while true; do echo hi; done",
+    ):
+        analysis = analyze_shell_command(command, workspace)
+        assert analysis.complete is False
+        assert analysis.mutating is True
+        assert analysis.permission is Permission.SHELL_DANGEROUS
+        assert analysis.reason.startswith("unsupported syntax:")
+
+    if_analysis = analyze_shell_command(
+        "if true; then cat a.txt; fi", workspace,
+    )
+    assert (workspace / "a.txt").resolve() in if_analysis.paths
+
+    nested_ban = analyze_shell_command(
+        "while true; do nohup sleep 5; done", workspace,
+    )
+    assert nested_ban.permission is Permission.SHELL_FORBIDDEN
+
+
 # ---------------------------------------------------------------------------
 # Permission classification
 # ---------------------------------------------------------------------------
