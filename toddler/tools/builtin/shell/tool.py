@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
+import signal
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -277,7 +279,11 @@ async def _run_command(
 ) -> tuple[str, str, int]:
     """Run a shell command and return ``(stdout, stderr, returncode)``.
 
-    Uses ``asyncio.create_subprocess_shell`` for non-blocking I/O.
+    Uses ``asyncio.create_subprocess_shell`` for non-blocking I/O.  The
+    shell leads its own session (``start_new_session``) so the whole
+    process tree shares one process group: a timeout or cancellation
+    kills the group, and anything still in it after the shell exits is
+    swept, so no descendant outlives the call.
     """
     proc = await asyncio.create_subprocess_shell(
         command,
@@ -286,16 +292,26 @@ async def _run_command(
         cwd=cwd,
         # Inherit a clean environment from the current process
         env={**os.environ},
+        start_new_session=True,
     )
+
+    def kill_group() -> None:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
 
     try:
         stdout_bytes, stderr_bytes = await asyncio.wait_for(
             proc.communicate(), timeout=timeout
         )
     except TimeoutError:
-        proc.kill()
+        kill_group()
         await proc.wait()
         raise
+    except asyncio.CancelledError:
+        kill_group()
+        await proc.wait()
+        raise
+    kill_group()
 
     stdout = stdout_bytes.decode("utf-8", errors="replace")
     stderr = stderr_bytes.decode("utf-8", errors="replace")

@@ -8,9 +8,13 @@ every command it runs is, however they are joined.
 
 from __future__ import annotations
 
+import asyncio
+import os
+
 import pytest
 
 from toddler.tools.builtin.shell import Shell, classify_command
+from toddler.tools.builtin.shell.tool import _run_command
 from toddler.tools.policy import Permission
 
 # ---------------------------------------------------------------------------
@@ -167,3 +171,68 @@ class TestShellTool:
 
         assert result.success
         assert result.output == "one\ntwo"
+
+
+# ---------------------------------------------------------------------------
+# Process group cleanup
+# ---------------------------------------------------------------------------
+
+
+async def _wait_gone(pid: int, timeout: float = 2.0) -> bool:
+    """Whether *pid* exits within *timeout* seconds (a zombie counts as gone)."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while loop.time() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        await asyncio.sleep(0.02)
+    return False
+
+
+async def _wait_for_file(path, timeout: float = 2.0) -> None:
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while loop.time() < deadline:
+        if path.exists():
+            return
+        await asyncio.sleep(0.02)
+    raise AssertionError(f"{path} was never written")
+
+
+class TestProcessGroupCleanup:
+    """The command runs in its own session; timeout/cancel kills the group."""
+
+    async def test_timeout_kills_the_whole_process_group(self, tmp_path):
+        pidfile = tmp_path / "pid"
+        command = f"sleep 30 & echo $! > {pidfile}; wait"
+
+        with pytest.raises(TimeoutError):
+            await _run_command(command, timeout=0.5)
+
+        pid = int(pidfile.read_text().strip())
+        assert await _wait_gone(pid)
+
+    async def test_cancellation_kills_the_whole_process_group(self, tmp_path):
+        pidfile = tmp_path / "pid"
+        command = f"sleep 30 & echo $! > {pidfile}; wait"
+        task = asyncio.create_task(_run_command(command, timeout=30))
+        await _wait_for_file(pidfile)
+        pid = int(pidfile.read_text().strip())
+
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        assert await _wait_gone(pid)
+
+    async def test_straggler_is_swept_after_normal_completion(self, tmp_path):
+        pidfile = tmp_path / "pid"
+        command = f"sleep 30 >/dev/null 2>&1 & echo $! > {pidfile}"
+
+        _, _, returncode = await _run_command(command, timeout=5)
+
+        assert returncode == 0
+        pid = int(pidfile.read_text().strip())
+        assert await _wait_gone(pid)
