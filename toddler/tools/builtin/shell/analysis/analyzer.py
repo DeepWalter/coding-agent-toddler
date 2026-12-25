@@ -266,6 +266,11 @@ class _Analyzer:
                  if child.type == "command_name"),
                 None,
             )
+        if name_node is None:
+            self._mark_incomplete("missing command name")
+            self._mark_dangerous()
+            return
+
         assignments = [
             child for child in node.children
             if child.type == "variable_assignment"
@@ -289,11 +294,6 @@ class _Analyzer:
                 continue
             elif child.is_named:
                 argument_nodes.append(child)
-
-        if name_node is None:
-            self._mark_incomplete("missing command name")
-            self._mark_dangerous()
-            return
 
         command_word = word_from_node(name_node, self._vars)
         if command_word.dynamic:
