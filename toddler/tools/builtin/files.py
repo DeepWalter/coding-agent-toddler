@@ -10,7 +10,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from toddler.tools.base import BaseTool, ToolResult
-from toddler.tools.policy import Permission, display_path
+from toddler.tools.policy import (
+    ActionType,
+    Permission,
+    RiskLevel,
+    display_path,
+)
 from toddler.tools.registry import TOOL_CATALOG
 
 if TYPE_CHECKING:
@@ -109,14 +114,15 @@ class ReadFile(BaseTool):
     #: The file it reads is the whole of its reach — the gate places it.
     path_params = ("file_path",)
 
-    permission = Permission.READ
+    permission = Permission(ActionType.READ, RiskLevel.SAFE)
 
     async def execute(
         self,
         file_path: str,
         offset: int | None = None,
         limit: int | None = None,
-        *, agent_state: AgentState | None = None,
+        *,
+        agent_state: AgentState | None = None,  # noqa: ARG002
     ) -> ToolResult:
         path = Path(file_path).expanduser().resolve()
         # What the file is called to whoever asked for it: the resolved
@@ -218,15 +224,18 @@ class WriteFile(BaseTool):
     #: The file it writes is the whole of its reach — the gate places it.
     path_params = ("file_path",)
 
-    permission = Permission.WRITE
+    permission = Permission(ActionType.WRITE, RiskLevel.MUTATING)
 
     #: Synchronous and instant; concurrent background writes to the same
     #: file would race without locking.
     backgroundable = False
 
     async def execute(
-        self, file_path: str, content: str,
-        *, agent_state: AgentState | None = None,
+        self,
+        file_path: str,
+        content: str,
+        *,
+        agent_state: AgentState | None = None,  # noqa: ARG002
     ) -> ToolResult:
         path = Path(file_path).expanduser().resolve()
         named = display_path(file_path)
@@ -313,7 +322,7 @@ class EditFile(BaseTool):
     #: The file it rewrites is the whole of its reach — the gate places it.
     path_params = ("file_path",)
 
-    permission = Permission.WRITE
+    permission = Permission(ActionType.WRITE, RiskLevel.MUTATING)
 
     #: Synchronous and instant; concurrent background edits to the same
     #: file would race without locking.
@@ -325,7 +334,8 @@ class EditFile(BaseTool):
         old_string: str,
         new_string: str,
         replace_all: bool = False,
-        *, agent_state: AgentState | None = None,
+        *,
+        agent_state: AgentState | None = None,  # noqa: ARG002
     ) -> ToolResult:
         path = Path(file_path).expanduser().resolve()
         named = display_path(file_path)

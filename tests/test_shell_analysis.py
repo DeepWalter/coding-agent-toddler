@@ -16,12 +16,14 @@ from toddler.tools.builtin.shell import (
 from toddler.tools.locks import resolve_lock_paths
 from toddler.tools.manager import DirectCall, ToolManager
 from toddler.tools.policy import (
+    ActionType,
     Decision,
     FileScope,
     FileScopePolicy,
     Permission,
     PermissionManager,
     PermissionMode,
+    RiskLevel,
 )
 from toddler.tools.registry import ToolRegistry
 
@@ -58,7 +60,7 @@ def _scope(command: str, cwd: Path, workspace: Path) -> FileScope:
 def test_touch_resolves_nonexistent_target_against_cwd(outside):
     analysis = analyze_shell_command("touch newfile", outside)
 
-    assert analysis.permission is Permission.SHELL_MUTATING
+    assert analysis.permission == Permission(ActionType.EXECUTE, RiskLevel.MUTATING)
     assert analysis.mutating is True
     assert analysis.complete is True
     assert analysis.paths == ((outside / "newfile").resolve(),)
@@ -288,7 +290,7 @@ def test_substitution_commands_are_analyzed_recursively(workspace):
 def test_parse_error_and_empty_are_dangerous_and_incomplete(workspace):
     for command in ("cat 'unclosed", "", "   "):
         analysis = analyze_shell_command(command, workspace)
-        assert analysis.permission is Permission.SHELL_DANGEROUS
+        assert analysis.permission == Permission(ActionType.EXECUTE, RiskLevel.DANGEROUS)
         assert analysis.complete is False
 
 
@@ -375,13 +377,13 @@ def test_git_commands_scope_repository(workspace, outside):
 
 def test_sed_scripts_are_analyzed(workspace):
     read = analyze_shell_command("sed 's/a/b/' a.txt", workspace)
-    assert read.permission is Permission.SHELL_SAFE
+    assert read.permission == Permission(ActionType.EXECUTE, RiskLevel.SAFE)
     assert read.mutating is False
     assert read.complete is True
     assert read.paths == ((workspace / "a.txt").resolve(),)
 
     in_place = analyze_shell_command("sed -i 's/a/b/' a.txt", workspace)
-    assert in_place.permission is Permission.SHELL_MUTATING
+    assert in_place.permission == Permission(ActionType.EXECUTE, RiskLevel.MUTATING)
     assert in_place.mutating is True
     assert in_place.complete is True
     assert in_place.paths == ((workspace / "a.txt").resolve(),)
@@ -389,7 +391,7 @@ def test_sed_scripts_are_analyzed(workspace):
     expression = analyze_shell_command(
         "sed -e 's/a/b/' -e 'w out.txt' a.txt", workspace,
     )
-    assert expression.permission is Permission.SHELL_MUTATING
+    assert expression.permission == Permission(ActionType.EXECUTE, RiskLevel.MUTATING)
     assert expression.complete is True
     assert set(expression.paths) == {
         (workspace / "a.txt").resolve(),
@@ -457,7 +459,7 @@ def test_sed_bsd_and_gnu_option_forms(workspace):
     ):
         analysis = analyze_shell_command(command, workspace)
         assert analysis.complete is True
-        assert analysis.permission is Permission.SHELL_SAFE
+        assert analysis.permission == Permission(ActionType.EXECUTE, RiskLevel.SAFE)
         assert analysis.paths == ((workspace / "a.txt").resolve(),)
 
 
@@ -465,7 +467,7 @@ def test_sed_script_files_are_read_and_scanned(workspace):
     script = workspace / "fix.sed"
     script.write_text("s/a/b/\n", encoding="utf-8")
     read = analyze_shell_command("sed -f fix.sed a.txt", workspace)
-    assert read.permission is Permission.SHELL_SAFE
+    assert read.permission == Permission(ActionType.EXECUTE, RiskLevel.SAFE)
     assert read.complete is True
     assert set(read.paths) == {
         script.resolve(),
@@ -475,7 +477,7 @@ def test_sed_script_files_are_read_and_scanned(workspace):
     writer = workspace / "writer.sed"
     writer.write_text("w out.txt\n", encoding="utf-8")
     write = analyze_shell_command("sed -f writer.sed a.txt", workspace)
-    assert write.permission is Permission.SHELL_MUTATING
+    assert write.permission == Permission(ActionType.EXECUTE, RiskLevel.MUTATING)
     assert write.complete is True
     assert (workspace / "out.txt").resolve() in write.paths
 
@@ -483,7 +485,7 @@ def test_sed_script_files_are_read_and_scanned(workspace):
         "sed -f missing.sed a.txt", workspace,
     )
     assert missing.complete is False
-    assert missing.permission is Permission.SHELL_DANGEROUS
+    assert missing.permission == Permission(ActionType.EXECUTE, RiskLevel.DANGEROUS)
 
 
 def test_sed_execution_or_unknown_scripts_are_dangerous(workspace):
@@ -495,11 +497,11 @@ def test_sed_execution_or_unknown_scripts_are_dangerous(workspace):
     ):
         analysis = analyze_shell_command(command, workspace)
         assert analysis.complete is False
-        assert analysis.permission is Permission.SHELL_DANGEROUS
+        assert analysis.permission == Permission(ActionType.EXECUTE, RiskLevel.DANGEROUS)
 
     dynamic = analyze_shell_command("sed -e $S a.txt", workspace)
     assert dynamic.complete is False
-    assert dynamic.permission is Permission.SHELL_DANGEROUS
+    assert dynamic.permission == Permission(ActionType.EXECUTE, RiskLevel.DANGEROUS)
     assert dynamic.unresolved == ("$S",)
 
     missing_input = analyze_shell_command(
@@ -533,7 +535,7 @@ def test_compound_and_wrapper_constructs_are_incomplete(workspace):
         analysis = analyze_shell_command(command, workspace)
         assert analysis.complete is False
         assert analysis.mutating is True
-        assert analysis.permission is Permission.SHELL_DANGEROUS
+        assert analysis.permission == Permission(ActionType.EXECUTE, RiskLevel.DANGEROUS)
 
 
 def test_heredoc_is_incomplete(workspace):
@@ -546,12 +548,12 @@ def test_heredoc_is_incomplete(workspace):
 def test_herestring_is_not_a_file_path(workspace):
     literal = analyze_shell_command('cat <<< "hi"', workspace)
     assert literal.complete is True
-    assert literal.permission is Permission.SHELL_SAFE
+    assert literal.permission == Permission(ActionType.EXECUTE, RiskLevel.SAFE)
     assert literal.paths == ()
 
     substituted = analyze_shell_command('cat <<< "$(ls)"', workspace)
     assert substituted.complete is False
-    assert substituted.permission is Permission.SHELL_DANGEROUS
+    assert substituted.permission == Permission(ActionType.EXECUTE, RiskLevel.DANGEROUS)
 
 
 def test_unsupported_compounds_are_conservative_but_walked(workspace):
@@ -563,7 +565,7 @@ def test_unsupported_compounds_are_conservative_but_walked(workspace):
         analysis = analyze_shell_command(command, workspace)
         assert analysis.complete is False
         assert analysis.mutating is True
-        assert analysis.permission is Permission.SHELL_DANGEROUS
+        assert analysis.permission == Permission(ActionType.EXECUTE, RiskLevel.DANGEROUS)
         assert analysis.reason.startswith("unsupported syntax:")
 
     if_analysis = analyze_shell_command(
@@ -574,7 +576,7 @@ def test_unsupported_compounds_are_conservative_but_walked(workspace):
     nested_ban = analyze_shell_command(
         "while true; do nohup sleep 5; done", workspace,
     )
-    assert nested_ban.permission is Permission.SHELL_FORBIDDEN
+    assert nested_ban.permission == Permission(ActionType.EXECUTE, RiskLevel.FORBIDDEN)
 
 
 # ---------------------------------------------------------------------------
@@ -598,7 +600,7 @@ def test_unsupported_compounds_are_conservative_but_walked(workspace):
     ],
 )
 def test_safe_commands(command):
-    assert classify_command(command) is Permission.SHELL_SAFE
+    assert classify_command(command) == Permission(ActionType.EXECUTE, RiskLevel.SAFE)
 
 
 @pytest.mark.parametrize(
@@ -621,7 +623,7 @@ def test_safe_commands(command):
     ],
 )
 def test_dangerous_commands(command):
-    assert classify_command(command) is Permission.SHELL_DANGEROUS
+    assert classify_command(command) == Permission(ActionType.EXECUTE, RiskLevel.DANGEROUS)
 
 
 @pytest.mark.parametrize(
@@ -638,7 +640,7 @@ def test_dangerous_commands(command):
     ],
 )
 def test_mutating_commands(command):
-    assert classify_command(command) is Permission.SHELL_MUTATING
+    assert classify_command(command) == Permission(ActionType.EXECUTE, RiskLevel.MUTATING)
 
 
 def test_shell_mutating_permission_matrix():
@@ -651,10 +653,10 @@ def test_shell_mutating_permission_matrix():
         (PermissionMode.AUTO, FileScope.RESTRICTED, Decision.DENY),
     ]:
         assert (
-            manager.decide(Permission.SHELL_MUTATING, scope, mode)
+            manager.decide(Permission(ActionType.EXECUTE, RiskLevel.MUTATING), scope, mode)
             is expected
         )
-    assert Permission.SHELL_MUTATING.is_mutating is True
+    assert Permission(ActionType.EXECUTE, RiskLevel.MUTATING).is_mutating is True
 
 
 def test_lock_paths_follow_completeness_rule(workspace, outside):
@@ -710,7 +712,7 @@ async def test_shell_mutating_write_is_checkpointed_in_auto_mode(tmp_path):
 
     prepared = manager.prepare_call(call, state)
     assert isinstance(prepared, DirectCall)
-    assert prepared.decision.permission is Permission.SHELL_MUTATING
+    assert prepared.decision.permission == Permission(ActionType.EXECUTE, RiskLevel.MUTATING)
     assert prepared.decision.decision is Decision.ALLOW
     assert prepared.decision.mutating is True
 
@@ -729,7 +731,7 @@ async def test_shell_mutating_write_is_checkpointed_in_auto_mode(tmp_path):
         },
     )
     read_decision = manager.decision_for(read_call, state)
-    assert read_decision.permission is Permission.SHELL_SAFE
+    assert read_decision.permission == Permission(ActionType.EXECUTE, RiskLevel.SAFE)
     assert read_decision.mutating is False
 
     manual_state = AgentState()
@@ -744,5 +746,5 @@ async def test_shell_mutating_write_is_checkpointed_in_auto_mode(tmp_path):
         ),
         manual_state,
     )
-    assert manual.permission is Permission.SHELL_MUTATING
+    assert manual.permission == Permission(ActionType.EXECUTE, RiskLevel.MUTATING)
     assert manual.decision is Decision.ASK

@@ -28,9 +28,17 @@ from toddler.tools.builtin.question import QuestionTool
 from toddler.tools.builtin.shell import Shell
 from toddler.tools.builtin.todo import TodoWriteTool
 from toddler.tools.manager import ToolManager
-from toddler.tools.policy import FileScopePolicy, Permission, PermissionMode
+from toddler.tools.policy import (
+    ActionType,
+    FileScopePolicy,
+    Permission,
+    PermissionMode,
+    RiskLevel,
+)
 from toddler.tools.prompts import PromptAnswer
 from toddler.tools.registry import ToolRegistry
+
+_DEFAULT_PERMISSION = Permission(ActionType.READ, RiskLevel.SAFE)
 
 
 class ControlledTool(BaseTool):
@@ -41,7 +49,7 @@ class ControlledTool(BaseTool):
         name: str,
         log: list[str] | None = None,
         *,
-        permission: Permission = Permission.READ,
+        permission: Permission = _DEFAULT_PERMISSION,
         backgroundable: bool = True,
         path_params: tuple[str, ...] = (),
     ) -> None:
@@ -310,7 +318,7 @@ async def test_backgrounded_mutations_serialize_on_same_path(tmp_path):
     log: list[str] = []
     writer = ControlledTool(
         "writer", log,
-        permission=Permission.WRITE,
+        permission=Permission(ActionType.WRITE, RiskLevel.MUTATING),
         path_params=("file_path",),
     )
     path = str(tmp_path / "shared.txt")
@@ -352,7 +360,7 @@ async def test_backgrounded_mutations_overlap_on_disjoint_paths(tmp_path):
     log: list[str] = []
     writer = ControlledTool(
         "writer", log,
-        permission=Permission.WRITE,
+        permission=Permission(ActionType.WRITE, RiskLevel.MUTATING),
         path_params=("file_path",),
     )
     loop, _llm, _ctx = _make_loop(
@@ -391,7 +399,7 @@ async def test_cancelling_turn_releases_held_and_waiting_locks(tmp_path):
     log: list[str] = []
     writer = ControlledTool(
         "writer", log,
-        permission=Permission.WRITE,
+        permission=Permission(ActionType.WRITE, RiskLevel.MUTATING),
         path_params=("file_path",),
     )
     path = str(tmp_path / "shared.txt")
@@ -434,7 +442,7 @@ async def test_cancelling_turn_releases_held_and_waiting_locks(tmp_path):
 @pytest.mark.asyncio
 async def test_background_rejected_at_gate_then_accepted_after_approval():
     gate = ControlledTool(
-        "gate", [] , permission=Permission.WRITE,
+        "gate", [] , permission=Permission(ActionType.WRITE, RiskLevel.MUTATING),
     )
     loop, _llm, _ctx = _make_loop(
         [gate],
@@ -467,7 +475,7 @@ async def test_background_rejected_at_gate_then_accepted_after_approval():
 async def test_next_call_pauses_while_background_task_runs():
     log: list[str] = []
     first = ControlledTool("first", log)
-    gate = ControlledTool("gate", log, permission=Permission.WRITE)
+    gate = ControlledTool("gate", log, permission=Permission(ActionType.WRITE, RiskLevel.MUTATING))
     gate.release.set()
     loop, _llm, _ctx = _make_loop(
         [first, gate],
@@ -596,7 +604,7 @@ async def test_cancel_cancels_current_and_background_tasks():
 async def test_declining_pause_cancels_background_and_answers_all_calls():
     log: list[str] = []
     first = ControlledTool("first", log)
-    gate = ControlledTool("gate", log, permission=Permission.WRITE)
+    gate = ControlledTool("gate", log, permission=Permission(ActionType.WRITE, RiskLevel.MUTATING))
     third = ControlledTool("third", log)
     third.release.set()
     loop, llm, ctx = _make_loop(

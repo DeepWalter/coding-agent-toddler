@@ -1,18 +1,21 @@
 """Permission and file-scope policy — what may run, and where it may reach.
 
-A tool answers two questions about a call: its tier — read, write,
-shell, interact — and the paths it would touch.  :class:`PermissionManager`
-answers the rest.  It owns the session's :class:`FileScopePolicy`, places
-the reported paths, and decides what the tier reaching that scope means.
-The gate asks it about every call, and this module is the only place any
-of those answers is decided.
+A tool answers two questions about a call: its inherent permission — the
+action it performs (read, write, execute, interact) and the risk it
+carries — and the paths it would touch.  :class:`PermissionManager` answers
+the rest.  It owns the session's :class:`FileScopePolicy`, places the
+reported paths, raises the risk to the floor the scope demands, and
+decides what the elevated permission means under the live
+:class:`PermissionMode`.  The gate asks it about every call, and this
+module is the only place any of those answers is decided.
 """
 
 from __future__ import annotations
 
 import os
 from collections.abc import Iterable
-from enum import Enum
+from dataclasses import dataclass
+from enum import Enum, IntEnum
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -22,74 +25,115 @@ if TYPE_CHECKING:
     from toddler.tools.base import BaseTool
 
 __all__ = [
+    "ActionType",
     "Decision",
     "FileScope",
     "FileScopePolicy",
     "Permission",
     "PermissionManager",
     "PermissionMode",
+    "RiskLevel",
     "display_path",
     "expand_path",
 ]
 
 
-class Permission(Enum):
-    """Permission tier for a tool.
+class ActionType(Enum):
+    """What a tool call does.
 
-    Read by the loop's gate to decide whether auto-approval is allowed or
-    user confirmation is needed.  ``INTERACT`` always pauses: it asks the
-    user for input rather than for permission.
+    The action is one half of a :class:`Permission`; the risk is the other.
+
+    * ``INTERACT`` asks the user for input rather than touching the world, and
+    always pauses for it.
     """
 
-    READ = "read"               # side-effect-free reads (auto-approve)
-    WRITE = "write"             # file mutations (confirm by default)
-    SHELL_SAFE = "shell_safe"   # read-only shell — ls, git status, etc.
-    SHELL_MUTATING = "shell_mutating"  # bounded shell writes — >, sed -i
-    SHELL_DANGEROUS = "shell_dangerous"  # rm, sudo, curl, etc. (always confirm)  # noqa: E501
-    SHELL_FORBIDDEN = "shell_forbidden"  # banned — refused outright, no prompt
-    INTERACT = "interact"       # asks the user — input, always paused
+    READ = "read"           # read files or inspect state
+    WRITE = "write"         # mutate files or repository state
+    EXECUTE = "execute"     # run a shell command
+    INTERACT = "interact"   # ask the user — input, always paused
+
+
+class RiskLevel(IntEnum):
+    """How risky a call is — ordered from least to most.
+
+    The values are ranks, so comparison and ``max`` pick the stricter
+    level; only their order is meaningful.  ``SAFE`` reads; ``MUTATING``
+    changes workspace state; ``DANGEROUS`` always needs confirmation;
+    ``FORBIDDEN`` is refused outright with no prompt.
+    """
+
+    SAFE = 0
+    MUTATING = 1
+    DANGEROUS = 2
+    FORBIDDEN = 3
+
+
+@dataclass(frozen=True)
+class Permission:
+    """A tool call's permission: its action and its inherent risk.
+
+    Both are what the tool declares about the call itself.  How far the
+    call reaches is extrinsic — placed by :class:`PermissionManager`
+    against the session's file scope, which raises the risk before the
+    mode decides.
+    """
+
+    action: ActionType
+    risk: RiskLevel
 
     @property
     def is_mutating(self) -> bool:
-        """Whether a call of this tier changes state.
+        """Whether a call of this permission changes state.
 
-        These are the tiers a checkpoint is taken before: something is
-        about to be touched, and the checkpoint is what undoes it.
-        ``READ``, ``SHELL_SAFE``, ``SHELL_FORBIDDEN`` and ``INTERACT``
-        leave nothing to undo — the forbidden tier never runs at all.
+        Read from the inherent permission alone: a scope elevation raises
+        how the gate treats a call, not what the call does.  A write
+        always mutates; an execute mutates once its own risk is past
+        ``SAFE`` (a dangerous shell command is conservatively
+        checkpointed); a read and an interaction leave nothing to undo.
+        A forbidden call never runs at all, so it is not counted.
         """
-        return self in (
-            Permission.WRITE,
-            Permission.SHELL_MUTATING,
-            Permission.SHELL_DANGEROUS,
-        )
+        if self.risk is RiskLevel.FORBIDDEN:
+            return False
+        if self.action is ActionType.WRITE:
+            return True
+        if self.action is ActionType.EXECUTE:
+            return self.risk >= RiskLevel.MUTATING
+        return False
 
 
 class FileScope(Enum):
     """Where the files of one tool call live.
 
-    A tier says what a call does; a scope says how far it reaches.  The
-    two together decide the gate, so a ``read_file`` of ``~/.ssh/id_rsa``
-    is not the same request as a ``read_file`` of a module in the
-    workspace, though both are :attr:`Permission.READ`.
+    A permission says what a call does and how risky it is; a scope says
+    how far it reaches.  The two together decide the gate, so a
+    ``read_file`` of ``~/.ssh/id_rsa`` is not the same request as a
+    ``read_file`` of a module in the workspace, though both are
+    ``(ActionType.READ, RiskLevel.SAFE)``.
     """
 
     WORKSPACE = "workspace"     # inside the workspace — the agent's own ground
     EXTERNAL = "external"       # outside it — the user's call, never automatic
-    RESTRICTED = "restricted"   # on the restricted list — never, at any tier
+    RESTRICTED = "restricted"   # on the restricted list — never, at any risk
 
 
 class PermissionMode(Enum):
     """Permission gating policy for tool execution.
 
-    ``MANUAL`` (the default) auto-approves READ + SHELL_SAFE and
-    requires confirmation for WRITE + SHELL_MUTATING + SHELL_DANGEROUS.
-    ``AUTO`` additionally auto-approves WRITE + SHELL_MUTATING, leaving
-    only SHELL_DANGEROUS to confirm.  Both apply to workspace files alone
-    — a call that reaches outside asks, whatever the mode.  An
-    ``INTERACT`` call asks in both modes: the pause is input, not a risk
-    decision.  A ``SHELL_FORBIDDEN`` call is refused outright in both
-    modes, whatever its scope — it is banned, not a question.
+    The mode reads the permission's ``(action, risk)`` pair — after the
+    file scope has raised the risk — and auto-approves only the pairs it
+    lists.
+
+    ``MANUAL`` (the default) auto-approves ``(READ, SAFE)`` and
+    ``(EXECUTE, SAFE)`` and asks for everything else: writes, mutating
+    commands, and ``DANGEROUS`` calls.  ``AUTO`` additionally
+    auto-approves ``(WRITE, MUTATING)`` and ``(EXECUTE, MUTATING)``,
+    leaving ``DANGEROUS`` to confirm.  Both apply to workspace files
+    alone — the scope raises the risk before the mode sees it (external
+    to ``DANGEROUS``, restricted to ``FORBIDDEN``), so a call that
+    reaches outside asks, whatever the mode.  An ``INTERACT`` call asks
+    in both modes: the pause is input, not a risk decision.  A
+    ``FORBIDDEN`` call is refused outright in both modes, whatever its
+    scope — it is banned, not a question.
     """
 
     MANUAL = "manual"
@@ -300,8 +344,8 @@ class FileScopePolicy:
         Restricted beats external beats workspace: one restricted file
         in the list makes the whole call restricted, because the call
         would touch it.  No paths at all is :attr:`FileScope.WORKSPACE`
-        — a call that names no file adds no file risk, and its
-        permission tier alone then decides.
+        — a call that names no file adds no file risk, and its inherent
+        permission alone then decides.
         """
         scope = FileScope.WORKSPACE
         for path in paths:
@@ -339,9 +383,33 @@ class FileScopePolicy:
 # Permission manager
 # ---------------------------------------------------------------------------
 
+#: The least risk a call touching a scope carries.  A call's own risk is
+#: what the tool declares; the scope is the floor for how far it reaches:
+#: outside the workspace nothing is automatic — ``DANGEROUS`` is never
+#: auto-approved in any mode — and a restricted path is refused outright.
+_SCOPE_FLOOR: dict[FileScope, RiskLevel] = {
+    FileScope.WORKSPACE: RiskLevel.SAFE,
+    FileScope.EXTERNAL: RiskLevel.DANGEROUS,
+    FileScope.RESTRICTED: RiskLevel.FORBIDDEN,
+}
+
+#: The permission pairs each mode auto-approves inside the workspace.
+#: Anything not listed asks; ``FORBIDDEN`` is denied before the table.
+_SAFE_PERMISSIONS: frozenset[Permission] = frozenset({
+    Permission(ActionType.READ, RiskLevel.SAFE),
+    Permission(ActionType.EXECUTE, RiskLevel.SAFE),
+})
+_AUTO_APPROVED: dict[PermissionMode, frozenset[Permission]] = {
+    PermissionMode.MANUAL: _SAFE_PERMISSIONS,
+    PermissionMode.AUTO: _SAFE_PERMISSIONS | {
+        Permission(ActionType.WRITE, RiskLevel.MUTATING),
+        Permission(ActionType.EXECUTE, RiskLevel.MUTATING),
+    },
+}
+
 
 class PermissionManager:
-    """The gating policy — what a tier reaching a scope decides.
+    """The gating policy — what a permission reaching a scope decides.
 
     Owns the session's :class:`FileScopePolicy`: a tool reports the paths
     its call names (:meth:`~toddler.tools.base.BaseTool.get_scope_paths`)
@@ -381,51 +449,58 @@ class PermissionManager:
         """The strictest scope among *paths* — one call's reach."""
         return self.scope_policy.classify_many(paths)
 
+    def elevate(self, perm: Permission, scope: FileScope) -> Permission:
+        """*perm* with its risk raised to the floor *scope* demands.
+
+        The action is the call's own and is kept; the risk is the
+        stricter of the call's inherent risk and the scope's floor.  An
+        external call carries at least ``DANGEROUS`` — never auto-approved
+        in any mode — and a restricted path carries ``FORBIDDEN``,
+        refused outright.
+        """
+        floor = _SCOPE_FLOOR[scope]
+        if perm.risk >= floor:
+            return perm
+        return Permission(perm.action, floor)
+
     def decide(
         self,
         perm: Permission,
         scope: FileScope,
         mode: PermissionMode,
     ) -> Decision:
-        """What to do with a call of tier *perm* reaching *scope*.
+        """What to do with a call of permission *perm* reaching *scope*.
 
         *mode* is the agent's live gating mode, read from its state.
 
         This is the **single source of truth** for the gating policy —
         no mirrored logic to keep in sync.
 
-        A ``SHELL_FORBIDDEN`` tier is refused first of all, whatever the
-        scope and mode: the construct is banned, not asked about, and no
-        approval lifts it.  An ``INTERACT`` call is read next and asks
-        whatever the mode and scope: the pause is input, not a risk
-        decision — the call reads the user, not the filesystem.
-        Otherwise scope is read first.  A restricted file is refused
-        whatever the tier and whatever the mode — ``READ`` included,
-        ``AUTO`` included — and no approval lifts it: it is policy, not a
-        question.  Reaching outside the workspace is never automatic
-        either, though for a different reason: how far past the ground
-        the agent was given is the user's decision to make, and the
-        answer to an unmade decision is to ask.  Inside the workspace
-        the tiers hold, with ``AUTO`` adding ``WRITE``.
+        The scope first raises the risk through :meth:`elevate`; what
+        remains is read in order.  A ``FORBIDDEN`` risk — the call's own
+        ban or a restricted path — is refused whatever the mode — ``READ``
+        included, ``AUTO`` included — and no approval lifts it: it is
+        policy, not a question.  An ``INTERACT`` call is read next and
+        asks whatever the mode: the pause is input, not a risk decision —
+        the call reads the user, not the filesystem.  Otherwise the
+        elevated permission is read against the mode's auto-approved
+        pairs.  Reaching outside the workspace is never automatic either,
+        though for a different reason: how far past the ground the agent
+        was given is the user's decision to make, and the answer to an
+        unmade decision is to ask.  Inside the workspace the mode's pairs
+        hold, with ``AUTO`` adding ``WRITE`` and ``EXECUTE`` at
+        ``MUTATING`` risk.
         """
-        if perm is Permission.SHELL_FORBIDDEN:
+        effective = self.elevate(perm, scope)
+        if effective.risk is RiskLevel.FORBIDDEN:
             return Decision.DENY
-        if perm is Permission.INTERACT:
+        if effective.action is ActionType.INTERACT:
             return Decision.ASK
-        if scope is FileScope.RESTRICTED:
-            return Decision.DENY
-        if scope is FileScope.EXTERNAL:
-            return Decision.ASK
-        if perm in (Permission.READ, Permission.SHELL_SAFE):
+        if effective in _AUTO_APPROVED[mode]:
             return Decision.ALLOW
-        if (
-            perm in (Permission.WRITE, Permission.SHELL_MUTATING)
-            and mode is PermissionMode.AUTO
-        ):
-            return Decision.ALLOW
-        # WRITE/SHELL_MUTATING under MANUAL, SHELL_DANGEROUS in both, and
-        # any tier a later tool introduces — a new tier has to ask before
-        # it may run.
+        # Any pair the mode does not list — ``DANGEROUS`` in both modes,
+        # a write under ``MANUAL``, and any combination a later tool
+        # introduces — has to ask before it may run.
         return Decision.ASK
 
     def blocked_message(
@@ -440,10 +515,11 @@ class PermissionManager:
         It reaches the model as the call's result and stays in the
         transcript, so it names what was refused and says that retrying
         is pointless — a bare refusal invites the same call, spelled
-        differently.  A ``SHELL_FORBIDDEN`` call is refused by tier: the
-        tool names the banned construct, since there is no path to name.
+        differently.  A call whose inherent risk is ``FORBIDDEN`` is
+        refused by its own permission: the tool names the banned
+        construct, since there is no path to name.
         """
-        if permission is Permission.SHELL_FORBIDDEN:
+        if permission is not None and permission.risk is RiskLevel.FORBIDDEN:
             reason = tool.forbidden_reason(**params) or "forbidden by policy"
             return (
                 f"Blocked: {tool.summarize_call(**params)} is forbidden: "

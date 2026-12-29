@@ -48,9 +48,11 @@ from toddler.tools.builtin.todo import TodoWriteTool
 from toddler.tools.executor import CheckpointCallback, ToolExecutor
 from toddler.tools.manager import ToolManager
 from toddler.tools.policy import (
+    ActionType,
     FileScopePolicy,
     Permission,
     PermissionMode,
+    RiskLevel,
 )
 from toddler.tools.prompts import (
     ChoiceLevel,
@@ -169,7 +171,7 @@ class EchoTool(BaseTool):
             output=f"Echo: {msg}",
         )
 
-    permission = Permission.READ
+    permission = Permission(ActionType.READ, RiskLevel.SAFE)
 
 
 class FailingTool(BaseTool):
@@ -190,7 +192,7 @@ class FailingTool(BaseTool):
             error="Simulated failure",
         )
 
-    permission = Permission.READ
+    permission = Permission(ActionType.READ, RiskLevel.SAFE)
 
 
 class WriteTool(BaseTool):
@@ -214,7 +216,7 @@ class WriteTool(BaseTool):
             output=f"Wrote: {content}",
         )
 
-    permission = Permission.WRITE
+    permission = Permission(ActionType.WRITE, RiskLevel.MUTATING)
 
 
 class FeedbackGateTool(WriteTool):
@@ -246,7 +248,7 @@ class DenyOnlyGateTool(WriteTool):
 
 
 class DangerousTool(BaseTool):
-    """A mock SHELL_DANGEROUS-permission tool — always requires confirmation."""
+    """An EXECUTE tool at DANGEROUS risk — always requires confirmation."""
 
     name = "dangerous_cmd"
     description = "Run a dangerous shell command"
@@ -266,11 +268,14 @@ class DangerousTool(BaseTool):
             output=f"Ran: {cmd}",
         )
 
-    permission = Permission.SHELL_DANGEROUS
+    permission = Permission(ActionType.EXECUTE, RiskLevel.DANGEROUS)
+
+
+_DEFAULT_WRITE = Permission(ActionType.WRITE, RiskLevel.MUTATING)
 
 
 class RecordingTool(BaseTool):
-    """A mock tool that logs its execution, with a settable tier."""
+    """A mock tool that logs its execution, with a settable permission."""
 
     name = "recording_tool"
     description = "Records that it ran"
@@ -281,7 +286,9 @@ class RecordingTool(BaseTool):
         },
     }
 
-    def __init__(self, log: list[str], tier: Permission = Permission.WRITE):
+    def __init__(
+        self, log: list[str], tier: Permission = _DEFAULT_WRITE,
+    ):
         self._log = log
         self.permission = tier
 
@@ -721,7 +728,7 @@ class TestPermissionMode:
     async def test_dangerous_tool_still_pauses_in_auto_mode(
         self, registry, manager, settings, conv_ctx,
     ):
-        """In AUTO mode, SHELL_DANGEROUS tools still pause."""
+        """In AUTO mode, DANGEROUS tools still pause."""
         llm = MockLLMProvider(
             responses=[
                 _make_llm_response(
@@ -976,7 +983,7 @@ class PathTool(BaseTool):
             output=f"Read: {kwargs.get('file_path')}",
         )
 
-    permission = Permission.READ
+    permission = Permission(ActionType.READ, RiskLevel.SAFE)
 
 
 class TestFileScopeGating:
@@ -1092,7 +1099,7 @@ class TestFileScopeGating:
 class TestExecutorCheckpoint:
     """The executor takes the checkpoint its caller asked for.
 
-    It reads no tier of its own: *mutating* is the caller's answer, and
+    It reads no permission of its own: *mutating* is the caller's answer, and
     that answer alone orders the checkpoint — taken before the call runs,
     so the write it records is the write it can undo.
     """
@@ -1199,7 +1206,7 @@ class TestCheckpointOnWrite:
         """MANUAL asks about a write; approving it still snapshots first."""
         log: list[str] = []
         loop = self._loop(
-            log, Permission.WRITE, self._responses(), settings, conv_ctx
+            log, Permission(ActionType.WRITE, RiskLevel.MUTATING), self._responses(), settings, conv_ctx
         )
 
         gen = loop.run("Write it", config=TEST_TURN_CONFIG)
@@ -1218,7 +1225,7 @@ class TestCheckpointOnWrite:
     async def test_a_read_is_not_checkpointed(self, settings, conv_ctx):
         log: list[str] = []
         loop = self._loop(
-            log, Permission.READ, self._responses(), settings, conv_ctx
+            log, Permission(ActionType.READ, RiskLevel.SAFE), self._responses(), settings, conv_ctx
         )
 
         events = await _collect_events(
@@ -1850,7 +1857,7 @@ def _question_payload() -> list[dict]:
 
 
 class TestUserQuestions:
-    """A tool with the ``INTERACT`` tier pauses the loop for an answer."""
+    """A tool with the ``INTERACT`` action pauses the loop for an answer."""
 
     @pytest.fixture
     def question_registry(self) -> ToolRegistry:
@@ -2698,7 +2705,7 @@ class _TrackingWriteTool(BaseTool):
         super().__init__()
         self.ran = False
 
-    permission = Permission.WRITE
+    permission = Permission(ActionType.WRITE, RiskLevel.MUTATING)
 
     async def execute(self, **kwargs) -> ToolResult:
         self.ran = True

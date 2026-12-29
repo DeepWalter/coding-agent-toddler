@@ -28,7 +28,7 @@ from toddler.tools.builtin.todo import (
     has_unfinished_todos,
     parse_todos,
 )
-from toddler.tools.policy import Permission
+from toddler.tools.policy import ActionType, Permission, RiskLevel
 
 # ---------------------------------------------------------------------------
 # Validation
@@ -164,7 +164,7 @@ def test_has_unfinished_todos_ignores_completed_items_before_an_open_one():
 
 def test_tool_is_bookkeeping_only():
     tool = TodoWriteTool()
-    assert tool.permission is Permission.READ
+    assert tool.permission == Permission(ActionType.READ, RiskLevel.SAFE)
     assert tool.visible is False
     assert tool.available_modes == frozenset({AgentMode.EXECUTE})
     assert "Available in EXECUTE mode only" in tool.description

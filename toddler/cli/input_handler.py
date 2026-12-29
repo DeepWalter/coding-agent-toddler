@@ -43,8 +43,8 @@ _SLASH_COMMANDS: dict[str, str] = {
 _SUB_OPTIONS: dict[str, list[tuple[str, str]]] = {
     "/mode": [
         ("plan", "Research → propose → execute"),
-        ("manual", "Confirm WRITE tools (default)"),
-        ("auto", "Auto-approve WRITE and mutating shell; SHELL_DANGEROUS confirms"),
+        ("manual", "Confirm writes and mutating commands (default)"),
+        ("auto", "Auto-approve writes and mutating shell; dangerous confirms"),
     ],
     "/session": [
         ("info", "/session info"),

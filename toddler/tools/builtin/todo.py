@@ -22,7 +22,7 @@ from toddler.tools.base import (
     _no_turn_state,
 )
 from toddler.tools.builtin._names import TODO_TOOL_NAME
-from toddler.tools.policy import Permission
+from toddler.tools.policy import ActionType, Permission, RiskLevel
 from toddler.tools.registry import TOOL_CATALOG
 
 if TYPE_CHECKING:
@@ -219,8 +219,8 @@ class TodoState:
 class TodoWriteTool(BaseTool):
     """Replace the todo list for the current task.
 
-    Bookkeeping only — ``READ`` tier, so it never pauses.  The tool is
-    registered in every mode (the registry never changes) but available
+    Bookkeeping only — a safe ``READ`` permission, so it never pauses.  The
+    tool is registered in every mode (the registry never changes) but available
     in EXECUTE only: a research turn has no progress to track.  The loop
     emits a ``TodoUpdate`` whenever the list changes.
     """
@@ -270,7 +270,8 @@ class TodoWriteTool(BaseTool):
     available_modes = frozenset({AgentMode.EXECUTE})
 
     #: Bookkeeping only — never gated.
-    permission = Permission.READ
+    permission = Permission(ActionType.READ, RiskLevel.SAFE)
+
     backgroundable = False
 
     async def execute(

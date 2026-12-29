@@ -8,7 +8,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from toddler.tools.base import BaseTool, ToolResult
-from toddler.tools.policy import Permission, display_path
+from toddler.tools.policy import (
+    ActionType,
+    Permission,
+    RiskLevel,
+    display_path,
+)
 from toddler.tools.registry import TOOL_CATALOG
 
 if TYPE_CHECKING:
@@ -83,7 +88,7 @@ class Grep(BaseTool):
     #: The tree it searches is the whole of its reach — the gate places it.
     path_params = ("path",)
 
-    permission = Permission.READ
+    permission = Permission(ActionType.READ, RiskLevel.SAFE)
 
     def get_scope_paths(self, **kwargs) -> list[Path]:
         """The searched directory — the working one when ``path`` is
@@ -97,7 +102,8 @@ class Grep(BaseTool):
         include: str | None = None,
         max_results: int = 100,
         ignore_case: bool = False,
-        *, agent_state: AgentState | None = None,
+        *,
+        agent_state: AgentState | None = None,  # noqa: ARG002
     ) -> ToolResult:
         # Searched as the filesystem knows it, named as the caller wrote
         # it.  The two have to be kept apart here: BSD grep — what
@@ -371,7 +377,7 @@ class Glob(BaseTool):
     #: The tree it globs is the whole of its reach — the gate places it.
     path_params = ("path",)
 
-    permission = Permission.READ
+    permission = Permission(ActionType.READ, RiskLevel.SAFE)
 
     def get_scope_paths(self, **kwargs) -> list[Path]:
         """The globbed directory — the working one when ``path`` is
@@ -383,7 +389,8 @@ class Glob(BaseTool):
         pattern: str,
         path: str = ".",
         max_results: int = 200,
-        *, agent_state: AgentState | None = None,
+        *,
+        agent_state: AgentState | None = None,  # noqa: ARG002
     ) -> ToolResult:
         # The matches are printed under this base, so it is named as the
         # caller wrote it; a link still resolves when it is opened.

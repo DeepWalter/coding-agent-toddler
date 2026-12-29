@@ -1,11 +1,11 @@
 """The ``ask_user`` tool — the agent's way to ask the user a question.
 
-The tool declares :attr:`~toddler.tools.policy.Permission.INTERACT`, so
-the agent loop always pauses its call and puts the questions on the
-approval prompt.  The questions reach the browser as an interactive card
-and the terminal as a sequence of prompts; the answers are injected into
-:meth:`QuestionTool.execute`, which returns them as the call's tool
-result.
+The tool declares :attr:`~toddler.tools.policy.ActionType.INTERACT`
+(at ``SAFE`` risk), so the agent loop always pauses its call and puts the
+questions on the approval prompt.  The questions reach the browser as an
+interactive card and the terminal as a sequence of prompts; the answers are
+injected into :meth:`QuestionTool.execute`, which returns them as the call's
+tool result.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from toddler.tools.base import BaseTool, ToolResult
-from toddler.tools.policy import Permission
+from toddler.tools.policy import ActionType, Permission, RiskLevel
 from toddler.tools.prompts import (
     ChoiceType,
     PromptAnswer,
@@ -164,7 +164,7 @@ class QuestionTool(BaseTool):
     """Ask the user one to five single-choice questions.
 
     The call pauses at the ordinary approval gate — the ``INTERACT``
-    tier makes the loop ask whatever the permission mode — and the
+    action makes the loop ask whatever the permission mode — and the
     prompt carries the questions instead of an approve/deny choice.  The
     answers arrive as an injected ``answers`` argument to
     :meth:`execute`, so an answered call's result is the tool's own; a
@@ -202,7 +202,7 @@ class QuestionTool(BaseTool):
                         },
                         "content": {
                             "type": "string",
-                            "description": "The full question, as a paragraph.",
+                            "description": "The full question, as a paragraph.",  # noqa: E501
                         },
                         "choices": {
                             "type": "array",
@@ -249,7 +249,7 @@ class QuestionTool(BaseTool):
     visible = True
 
     #: Input, not risk: the gate always pauses for an answer.
-    permission = Permission.INTERACT
+    permission = Permission(ActionType.INTERACT, RiskLevel.SAFE)
 
     def _prompt_title(self, **kwargs) -> str:  # noqa: ARG002
         """The pause asks for answers, not an approval."""
@@ -329,7 +329,8 @@ class QuestionTool(BaseTool):
         questions: object,
         answers: list[PromptAnswer],
         parsed_questions: tuple[Question, ...] | None = None,
-        *, agent_state: AgentState | None = None,
+        *,
+        agent_state: AgentState | None = None,  # noqa: ARG002
     ) -> ToolResult:
         """Return the user's answers as this call's tool result.
 

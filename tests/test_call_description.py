@@ -27,7 +27,7 @@ from toddler.tools.builtin.files import ReadFile
 from toddler.tools.builtin.shell import Shell
 from toddler.tools.builtin.todo import TODO_WRITE_USAGE
 from toddler.tools.executor import ToolExecutor
-from toddler.tools.policy import Permission
+from toddler.tools.policy import ActionType, Permission, RiskLevel
 from toddler.tools.registry import ToolRegistry
 
 
@@ -265,7 +265,7 @@ class ProbeTool(BaseTool):
             tool_name=self.name, success=True, output=message,
         )
 
-    permission = Permission.READ
+    permission = Permission(ActionType.READ, RiskLevel.SAFE)
 
 
 class TestExecutorStrip:

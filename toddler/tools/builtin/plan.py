@@ -22,7 +22,12 @@ from toddler.tools.builtin._names import (
     ENTER_PLAN_MODE_NAME,
     PROPOSE_PLAN_NAME,
 )
-from toddler.tools.policy import Permission, PermissionMode
+from toddler.tools.policy import (
+    ActionType,
+    Permission,
+    PermissionMode,
+    RiskLevel,
+)
 from toddler.tools.prompts import (
     ChoiceLevel,
     ChoiceType,
@@ -129,7 +134,8 @@ class EnterPlanModeTool(BaseTool):
 
     #: The switch is the model's own move; the plan gate is the user's
     #: decision.
-    permission = Permission.READ
+    permission = Permission(ActionType.READ, RiskLevel.SAFE)
+
     backgroundable = False
 
     async def execute(
@@ -202,7 +208,8 @@ class ProposePlanTool(BaseTool):
     available_modes = frozenset({AgentMode.PLAN})
 
     #: Input, not risk: the pause is the user's plan decision.
-    permission = Permission.INTERACT
+    permission = Permission(ActionType.INTERACT, RiskLevel.SAFE)
+
     backgroundable = False
 
     def _prompt_title(self, **kwargs) -> str:  # noqa: ARG002

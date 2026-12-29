@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from toddler.tools.base import BaseTool, ToolResult
-from toddler.tools.policy import Permission
+from toddler.tools.policy import ActionType, Permission, RiskLevel
 from toddler.tools.registry import TOOL_CATALOG
 
 if TYPE_CHECKING:
@@ -141,11 +141,13 @@ class GitStatus(_RepoScopedTool):
         },
     }
 
-    permission = Permission.READ
+    permission = Permission(ActionType.READ, RiskLevel.SAFE)
 
     async def execute(
-        self, repo_path: str | None = None,
-        *, agent_state: AgentState | None = None,
+        self,
+        repo_path: str | None = None,
+        *,
+        agent_state: AgentState | None = None,  # noqa: ARG002
     ) -> ToolResult:
         cwd = _resolve_repo_path(repo_path)
         try:
@@ -164,7 +166,7 @@ class GitStatus(_RepoScopedTool):
             metadata={"repo_path": cwd},
         )
 
-    def summarize_call(self, **kwargs) -> str:
+    def summarize_call(self, **kwargs) -> str:  # noqa: ARG002
         return "git_status()"
 
 
@@ -210,7 +212,7 @@ class GitDiff(_RepoScopedTool):
         },
     }
 
-    permission = Permission.READ
+    permission = Permission(ActionType.READ, RiskLevel.SAFE)
 
     async def execute(
         self,
@@ -218,7 +220,8 @@ class GitDiff(_RepoScopedTool):
         staged: bool = False,
         target: str | None = None,
         commit: str | None = None,
-        *, agent_state: AgentState | None = None,
+        *,
+        agent_state: AgentState | None = None,  # noqa: ARG002
     ) -> ToolResult:
         cwd = _resolve_repo_path(repo_path)
         args: list[str] = ["diff", "--no-color"]
@@ -291,7 +294,7 @@ class GitLog(_RepoScopedTool):
         },
     }
 
-    permission = Permission.READ
+    permission = Permission(ActionType.READ, RiskLevel.SAFE)
 
     async def execute(
         self,
@@ -299,7 +302,8 @@ class GitLog(_RepoScopedTool):
         max_count: int = 20,
         oneline: bool = False,
         path: str | None = None,
-        *, agent_state: AgentState | None = None,
+        *,
+        agent_state: AgentState | None = None,  # noqa: ARG002
     ) -> ToolResult:
         cwd = _resolve_repo_path(repo_path)
         args: list[str] = ["log", f"-n{max_count}", "--no-color"]
@@ -364,14 +368,17 @@ class GitCommit(_RepoScopedTool):
         "required": ["message"],
     }
 
-    permission = Permission.WRITE
+    permission = Permission(ActionType.WRITE, RiskLevel.MUTATING)
 
     #: Fast repo mutation; no async tail worth backgrounding.
     backgroundable = False
 
     async def execute(
-        self, message: str, repo_path: str | None = None,
-        *, agent_state: AgentState | None = None,
+        self,
+        message: str,
+        repo_path: str | None = None,
+        *,
+        agent_state: AgentState | None = None,  # noqa: ARG002
     ) -> ToolResult:
         cwd = _resolve_repo_path(repo_path)
         try:
@@ -439,16 +446,16 @@ class GitBranch(_RepoScopedTool):
         },
     }
 
-    # Dynamic: listing is READ, creating/deleting is WRITE
-    permission = Permission.READ
+    # Dynamic: listing is a safe read; creating/deleting is a mutating write
+    permission = Permission(ActionType.READ, RiskLevel.SAFE)
 
     #: Creating/deleting branches mutates the repo; listing is instant.
     backgroundable = False
 
     def get_permission(self, **kwargs) -> Permission:
         if kwargs.get("name") or kwargs.get("delete"):
-            return Permission.WRITE
-        return Permission.READ
+            return Permission(ActionType.WRITE, RiskLevel.MUTATING)
+        return Permission(ActionType.READ, RiskLevel.SAFE)
 
     async def execute(
         self,
@@ -456,7 +463,8 @@ class GitBranch(_RepoScopedTool):
         name: str | None = None,
         delete: str | None = None,
         remote: bool = False,
-        *, agent_state: AgentState | None = None,
+        *,
+        agent_state: AgentState | None = None,  # noqa: ARG002
     ) -> ToolResult:
         cwd = _resolve_repo_path(repo_path)
 

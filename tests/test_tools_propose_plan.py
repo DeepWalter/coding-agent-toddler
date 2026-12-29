@@ -13,7 +13,7 @@ from toddler.tools.builtin.plan import (
     PlanValidationError,
     ProposePlanTool,
 )
-from toddler.tools.policy import Permission, PermissionMode
+from toddler.tools.policy import ActionType, Permission, PermissionMode, RiskLevel
 from toddler.tools.prompts import ChoiceLevel, ChoiceType
 
 
@@ -108,7 +108,7 @@ def test_an_invalid_plan_never_builds_a_card():
 
 def test_the_tool_is_interactive_and_drawn():
     tool = _tool()
-    assert tool.permission is Permission.INTERACT
+    assert tool.permission == Permission(ActionType.INTERACT, RiskLevel.SAFE)
     assert tool.visible is True
     assert tool.available_modes == frozenset({AgentMode.PLAN})
     assert PROPOSE_PLAN_NAME not in hidden_tool_names()

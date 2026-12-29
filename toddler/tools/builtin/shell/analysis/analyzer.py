@@ -22,7 +22,7 @@ from toddler.tools.builtin.shell.analysis.words import (
     node_text,
     word_from_node,
 )
-from toddler.tools.policy import Permission
+from toddler.tools.policy import ActionType, Permission, RiskLevel
 
 __all__ = [
     "analyze_shell_command",
@@ -128,13 +128,14 @@ class _Analyzer:
             if not root.has_error and self._command.strip():
                 self._mark_incomplete("no command")
         if self._forbidden is not None:
-            permission = Permission.SHELL_FORBIDDEN
+            risk = RiskLevel.FORBIDDEN
         elif self._dangerous:
-            permission = Permission.SHELL_DANGEROUS
+            risk = RiskLevel.DANGEROUS
         elif self._mutating:
-            permission = Permission.SHELL_MUTATING
+            risk = RiskLevel.MUTATING
         else:
-            permission = Permission.SHELL_SAFE
+            risk = RiskLevel.SAFE
+        permission = Permission(ActionType.EXECUTE, risk)
         cwd_value = self._cwd if self._cwd is not None else self._raw_cwd
         return ShellAnalysis(
             permission=permission,
@@ -440,7 +441,8 @@ def analyze_shell_command(command: str, cwd: Path) -> ShellAnalysis:
 
 
 def classify_command(command: str) -> Permission:
-    """Classify a shell command as safe or dangerous.
+    """Classify a shell command's inherent permission — ``EXECUTE`` at the
+    risk its analysis found.
 
     Rules:
     1. Malformed/empty commands and unsupported constructs are dangerous.

@@ -3,7 +3,7 @@
 ``shell`` is the one tool whose reach is not in its parameters: the files
 it opens are named inside the command string, by an operand, a
 redirection, a flag value or a glob.  Reading those is what stops ``cat
-.env`` — classified ``SHELL_SAFE`` by command name alone — from being
+.env`` — classified ``SAFE`` by command name alone — from being
 auto-approved, and what makes ``ls ..`` a decision rather than a habit.
 """
 
@@ -15,10 +15,12 @@ import pytest
 
 from toddler.tools.builtin.shell import Shell
 from toddler.tools.policy import (
+    ActionType,
     FileScope,
     FileScopePolicy,
     Permission,
     PermissionManager,
+    RiskLevel,
 )
 
 
@@ -231,14 +233,13 @@ class TestSegments:
 
 
 class TestPermissionIsUnchanged:
-    """The scope is a second question, not a replacement for the tier: a
-    safe command stays safe, a dangerous one stays dangerous."""
+    """The scope is a second question, not a replacement for the inherent
+    permission: a safe command stays safe, a dangerous one stays dangerous."""
 
     def test_classification_still_comes_from_the_command(self, shell):
-        from toddler.tools.policy import Permission
-
-        assert shell.get_permission(command="ls -la") is Permission.SHELL_SAFE
-        assert (
-            shell.get_permission(command="ls && rm -rf /tmp/x")
-            is Permission.SHELL_DANGEROUS
+        assert shell.get_permission(command="ls -la") == Permission(
+            ActionType.EXECUTE, RiskLevel.SAFE,
+        )
+        assert shell.get_permission(command="ls && rm -rf /tmp/x") == Permission(
+            ActionType.EXECUTE, RiskLevel.DANGEROUS,
         )

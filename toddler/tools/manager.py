@@ -102,9 +102,11 @@ class CallEffect(Enum):
 class ToolDecision:
     """The gate's answer for one call: what it does, and what was decided.
 
-    The tier rides with the decision because the executor orders its
-    checkpoint by it — one classification per call, and the pause and the
-    execution cannot disagree about what was asked.
+    The inherent permission rides with the decision because the executor
+    orders its checkpoint by it — one classification per call, and the
+    pause and the execution cannot disagree about what was asked.  It is
+    the tool's own answer, before the scope raised its risk: elevation
+    changes what the gate does with the call, not whether it mutates.
     """
 
     permission: Permission | None   # None: the classification raised
@@ -114,8 +116,8 @@ class ToolDecision:
     def mutating(self) -> bool:
         """Whether the executor should checkpoint before running.
 
-        A tier that could not be read counts as mutating: the call is
-        about to run on an approval, and the safe direction is a
+        A permission that could not be read counts as mutating: the call
+        is about to run on an approval, and the safe direction is a
         checkpoint it may not have needed.
         """
         return self.permission is None or self.permission.is_mutating
@@ -342,14 +344,15 @@ class ToolManager:
     ) -> ToolDecision:
         """Classify *call* and consult the gate with *state*'s mode.
 
-        The tool answers for its own call — its tier, and the paths it
-        would touch — and the permission manager places those paths
-        against the session's workspace and restricted list.  Unknown
-        tool -> ``Decision.ALLOW`` (the executor owns the "Unknown tool"
-        path).  A classification failure logs and asks;
-        ``permission=None`` makes it checkpoint as mutating.  The
-        permission policy is stateless about the mode — the live mode
-        rides in from the state on every decision.
+        The tool answers for its own call — its inherent permission (action
+        and risk), and the paths it would touch — and the permission
+        manager places those paths against the session's workspace and
+        restricted list, raises the risk to the floor the scope demands,
+        and consults the mode.  Unknown tool -> ``Decision.ALLOW`` (the
+        executor owns the "Unknown tool" path).  A classification failure
+        logs and asks; ``permission=None`` makes it checkpoint as
+        mutating.  The permission policy is stateless about the mode —
+        the live mode rides in from the state on every decision.
         """
         tool = self._registry.get(call.tool_name)
         if tool is None:
@@ -409,8 +412,8 @@ class ToolManager:
 
         The decision is reached once here and carried on the prepared
         call, so the pause and the execution can never disagree about
-        what was asked — and the tier rides with it, so the executor
-        never classifies the call a second time.
+        what was asked — and the inherent permission rides with it, so
+        the executor never classifies the call a second time.
         """
         reason = self.unavailable_reason(call.tool_name, state)
         if reason is not None:

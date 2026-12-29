@@ -24,7 +24,14 @@ from toddler.session.state_machine import (
 from toddler.tools.base import AgentMode
 from toddler.tools.builtin.plan import Plan
 from toddler.tools.builtin.todo import TodoItem, TodoStatus
-from toddler.tools.policy import Decision, FileScope, Permission, PermissionMode
+from toddler.tools.policy import (
+    ActionType,
+    Decision,
+    FileScope,
+    Permission,
+    PermissionMode,
+    RiskLevel,
+)
 from toddler.tools.prompts import PromptAnswer
 
 # ============================================================================
@@ -1164,98 +1171,179 @@ class TestPermissionMode:
     @pytest.mark.parametrize(
         ("mode", "perm", "scope", "expected"),
         [
-            # Workspace files: the tiers as they have always been.
-            (PermissionMode.MANUAL, Permission.READ, FileScope.WORKSPACE, Decision.ALLOW),
-            (PermissionMode.MANUAL, Permission.SHELL_SAFE, FileScope.WORKSPACE, Decision.ALLOW),
-            (PermissionMode.MANUAL, Permission.WRITE, FileScope.WORKSPACE, Decision.ASK),
+            # Workspace files: the pairs each mode auto-approves.
             (
                 PermissionMode.MANUAL,
-                Permission.SHELL_MUTATING,
+                Permission(ActionType.READ, RiskLevel.SAFE),
+                FileScope.WORKSPACE,
+                Decision.ALLOW,
+            ),
+            (
+                PermissionMode.MANUAL,
+                Permission(ActionType.EXECUTE, RiskLevel.SAFE),
+                FileScope.WORKSPACE,
+                Decision.ALLOW,
+            ),
+            (
+                PermissionMode.MANUAL,
+                Permission(ActionType.WRITE, RiskLevel.MUTATING),
                 FileScope.WORKSPACE,
                 Decision.ASK,
             ),
             (
                 PermissionMode.MANUAL,
-                Permission.SHELL_DANGEROUS,
+                Permission(ActionType.EXECUTE, RiskLevel.MUTATING),
                 FileScope.WORKSPACE,
                 Decision.ASK,
             ),
-            (PermissionMode.AUTO, Permission.READ, FileScope.WORKSPACE, Decision.ALLOW),
-            (PermissionMode.AUTO, Permission.WRITE, FileScope.WORKSPACE, Decision.ALLOW),
+            (
+                PermissionMode.MANUAL,
+                Permission(ActionType.EXECUTE, RiskLevel.DANGEROUS),
+                FileScope.WORKSPACE,
+                Decision.ASK,
+            ),
             (
                 PermissionMode.AUTO,
-                Permission.SHELL_MUTATING,
+                Permission(ActionType.READ, RiskLevel.SAFE),
                 FileScope.WORKSPACE,
                 Decision.ALLOW,
             ),
             (
                 PermissionMode.AUTO,
-                Permission.SHELL_DANGEROUS,
+                Permission(ActionType.WRITE, RiskLevel.MUTATING),
+                FileScope.WORKSPACE,
+                Decision.ALLOW,
+            ),
+            (
+                PermissionMode.AUTO,
+                Permission(ActionType.EXECUTE, RiskLevel.MUTATING),
+                FileScope.WORKSPACE,
+                Decision.ALLOW,
+            ),
+            (
+                PermissionMode.AUTO,
+                Permission(ActionType.EXECUTE, RiskLevel.DANGEROUS),
+                FileScope.WORKSPACE,
+                Decision.ASK,
+            ),
+            (
+                PermissionMode.AUTO,
+                Permission(ActionType.WRITE, RiskLevel.DANGEROUS),
+                FileScope.WORKSPACE,
+                Decision.ASK,
+            ),
+            # A pair no mode lists asks rather than passing silently — a
+            # new tool has to be given a pair the mode approves.
+            (
+                PermissionMode.AUTO,
+                Permission(ActionType.WRITE, RiskLevel.SAFE),
+                FileScope.WORKSPACE,
+                Decision.ASK,
+            ),
+            (
+                PermissionMode.AUTO,
+                Permission(ActionType.READ, RiskLevel.DANGEROUS),
+                FileScope.WORKSPACE,
+                Decision.ASK,
+            ),
+            (
+                PermissionMode.AUTO,
+                Permission(ActionType.INTERACT, RiskLevel.SAFE),
                 FileScope.WORKSPACE,
                 Decision.ASK,
             ),
             # Outside the workspace nothing is automatic, AUTO included.
-            (PermissionMode.MANUAL, Permission.READ, FileScope.EXTERNAL, Decision.ASK),
-            (PermissionMode.AUTO, Permission.READ, FileScope.EXTERNAL, Decision.ASK),
-            (PermissionMode.AUTO, Permission.WRITE, FileScope.EXTERNAL, Decision.ASK),
-            (
-                PermissionMode.AUTO,
-                Permission.SHELL_MUTATING,
-                FileScope.EXTERNAL,
-                Decision.ASK,
-            ),
-            (
-                PermissionMode.AUTO,
-                Permission.SHELL_SAFE,
-                FileScope.EXTERNAL,
-                Decision.ASK,
-            ),
-            # A restricted path is refused at every tier, in every mode —
-            # no approval lifts it.
-            (PermissionMode.MANUAL, Permission.READ, FileScope.RESTRICTED, Decision.DENY),
-            (PermissionMode.AUTO, Permission.READ, FileScope.RESTRICTED, Decision.DENY),
-            (PermissionMode.AUTO, Permission.WRITE, FileScope.RESTRICTED, Decision.DENY),
-            (
-                PermissionMode.AUTO,
-                Permission.SHELL_MUTATING,
-                FileScope.RESTRICTED,
-                Decision.DENY,
-            ),
-            (
-                PermissionMode.AUTO,
-                Permission.SHELL_SAFE,
-                FileScope.RESTRICTED,
-                Decision.DENY,
-            ),
-            (
-                PermissionMode.AUTO,
-                Permission.SHELL_DANGEROUS,
-                FileScope.RESTRICTED,
-                Decision.DENY,
-            ),
-            # A forbidden call is refused outright in every mode and
-            # scope — it is banned, not asked about.
             (
                 PermissionMode.MANUAL,
-                Permission.SHELL_FORBIDDEN,
+                Permission(ActionType.READ, RiskLevel.SAFE),
+                FileScope.EXTERNAL,
+                Decision.ASK,
+            ),
+            (
+                PermissionMode.AUTO,
+                Permission(ActionType.READ, RiskLevel.SAFE),
+                FileScope.EXTERNAL,
+                Decision.ASK,
+            ),
+            (
+                PermissionMode.AUTO,
+                Permission(ActionType.WRITE, RiskLevel.MUTATING),
+                FileScope.EXTERNAL,
+                Decision.ASK,
+            ),
+            (
+                PermissionMode.AUTO,
+                Permission(ActionType.EXECUTE, RiskLevel.MUTATING),
+                FileScope.EXTERNAL,
+                Decision.ASK,
+            ),
+            (
+                PermissionMode.AUTO,
+                Permission(ActionType.EXECUTE, RiskLevel.SAFE),
+                FileScope.EXTERNAL,
+                Decision.ASK,
+            ),
+            # A restricted path is refused at every permission, in every
+            # mode — no approval lifts it.
+            (
+                PermissionMode.MANUAL,
+                Permission(ActionType.READ, RiskLevel.SAFE),
+                FileScope.RESTRICTED,
+                Decision.DENY,
+            ),
+            (
+                PermissionMode.AUTO,
+                Permission(ActionType.READ, RiskLevel.SAFE),
+                FileScope.RESTRICTED,
+                Decision.DENY,
+            ),
+            (
+                PermissionMode.AUTO,
+                Permission(ActionType.WRITE, RiskLevel.MUTATING),
+                FileScope.RESTRICTED,
+                Decision.DENY,
+            ),
+            (
+                PermissionMode.AUTO,
+                Permission(ActionType.EXECUTE, RiskLevel.MUTATING),
+                FileScope.RESTRICTED,
+                Decision.DENY,
+            ),
+            (
+                PermissionMode.AUTO,
+                Permission(ActionType.EXECUTE, RiskLevel.SAFE),
+                FileScope.RESTRICTED,
+                Decision.DENY,
+            ),
+            (
+                PermissionMode.AUTO,
+                Permission(ActionType.EXECUTE, RiskLevel.DANGEROUS),
+                FileScope.RESTRICTED,
+                Decision.DENY,
+            ),
+            # An inherent FORBIDDEN risk is refused outright in every mode
+            # and scope — it is banned, not asked about.
+            (
+                PermissionMode.MANUAL,
+                Permission(ActionType.EXECUTE, RiskLevel.FORBIDDEN),
                 FileScope.WORKSPACE,
                 Decision.DENY,
             ),
             (
                 PermissionMode.AUTO,
-                Permission.SHELL_FORBIDDEN,
+                Permission(ActionType.EXECUTE, RiskLevel.FORBIDDEN),
                 FileScope.WORKSPACE,
                 Decision.DENY,
             ),
             (
                 PermissionMode.AUTO,
-                Permission.SHELL_FORBIDDEN,
+                Permission(ActionType.EXECUTE, RiskLevel.FORBIDDEN),
                 FileScope.EXTERNAL,
                 Decision.DENY,
             ),
             (
                 PermissionMode.AUTO,
-                Permission.SHELL_FORBIDDEN,
+                Permission(ActionType.EXECUTE, RiskLevel.FORBIDDEN),
                 FileScope.RESTRICTED,
                 Decision.DENY,
             ),
@@ -1267,19 +1355,81 @@ class TestPermissionMode:
         assert mgr.decide(perm, scope, mode) is expected
 
     @pytest.mark.parametrize(
+        ("perm", "scope", "expected"),
+        [
+            # Inside the workspace the inherent risk stands.
+            (
+                Permission(ActionType.READ, RiskLevel.SAFE),
+                FileScope.WORKSPACE,
+                Permission(ActionType.READ, RiskLevel.SAFE),
+            ),
+            (
+                Permission(ActionType.EXECUTE, RiskLevel.DANGEROUS),
+                FileScope.WORKSPACE,
+                Permission(ActionType.EXECUTE, RiskLevel.DANGEROUS),
+            ),
+            # Outside the workspace the risk rises to DANGEROUS and the
+            # action is kept — a read stays a read, only never automatic.
+            (
+                Permission(ActionType.READ, RiskLevel.SAFE),
+                FileScope.EXTERNAL,
+                Permission(ActionType.READ, RiskLevel.DANGEROUS),
+            ),
+            (
+                Permission(ActionType.WRITE, RiskLevel.MUTATING),
+                FileScope.EXTERNAL,
+                Permission(ActionType.WRITE, RiskLevel.DANGEROUS),
+            ),
+            (
+                Permission(ActionType.EXECUTE, RiskLevel.MUTATING),
+                FileScope.EXTERNAL,
+                Permission(ActionType.EXECUTE, RiskLevel.DANGEROUS),
+            ),
+            # A restricted path rises to FORBIDDEN.
+            (
+                Permission(ActionType.READ, RiskLevel.SAFE),
+                FileScope.RESTRICTED,
+                Permission(ActionType.READ, RiskLevel.FORBIDDEN),
+            ),
+            (
+                Permission(ActionType.EXECUTE, RiskLevel.DANGEROUS),
+                FileScope.RESTRICTED,
+                Permission(ActionType.EXECUTE, RiskLevel.FORBIDDEN),
+            ),
+            # An inherent FORBIDDEN already stands at the top.
+            (
+                Permission(ActionType.EXECUTE, RiskLevel.FORBIDDEN),
+                FileScope.RESTRICTED,
+                Permission(ActionType.EXECUTE, RiskLevel.FORBIDDEN),
+            ),
+        ],
+    )
+    def test_elevate(self, perm, scope, expected):
+        from toddler.tools.policy import PermissionManager
+        assert PermissionManager().elevate(perm, scope) == expected
+
+    def test_risk_is_ordered_from_safe_to_forbidden(self):
+        assert RiskLevel.SAFE < RiskLevel.MUTATING < RiskLevel.DANGEROUS < RiskLevel.FORBIDDEN
+        assert max(RiskLevel.SAFE, RiskLevel.DANGEROUS) is RiskLevel.DANGEROUS
+
+    @pytest.mark.parametrize(
         ("perm", "expected"),
         [
-            (Permission.READ, False),
-            (Permission.SHELL_SAFE, False),
-            (Permission.WRITE, True),
-            (Permission.SHELL_MUTATING, True),
-            (Permission.SHELL_DANGEROUS, True),
-            (Permission.SHELL_FORBIDDEN, False),
+            (Permission(ActionType.READ, RiskLevel.SAFE), False),
+            (Permission(ActionType.READ, RiskLevel.DANGEROUS), False),
+            (Permission(ActionType.WRITE, RiskLevel.MUTATING), True),
+            (Permission(ActionType.WRITE, RiskLevel.DANGEROUS), True),
+            (Permission(ActionType.EXECUTE, RiskLevel.SAFE), False),
+            (Permission(ActionType.EXECUTE, RiskLevel.MUTATING), True),
+            (Permission(ActionType.EXECUTE, RiskLevel.DANGEROUS), True),
+            (Permission(ActionType.EXECUTE, RiskLevel.FORBIDDEN), False),
+            (Permission(ActionType.INTERACT, RiskLevel.SAFE), False),
         ],
     )
     def test_is_mutating(self, perm, expected):
-        """The tiers the executor checkpoints a call of — the loop reads
-        this answer off the tier it classified the call with."""
+        """Whether the executor checkpoints a call — read off the inherent
+        permission the loop classified the call with, before any scope
+        elevation."""
         assert perm.is_mutating is expected
 
     # Tests for plan-entry reset at the SessionManager level are in

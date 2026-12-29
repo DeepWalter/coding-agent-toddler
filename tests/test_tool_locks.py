@@ -12,7 +12,7 @@ from toddler.tools.base import BaseTool, ToolCall, ToolResult
 from toddler.tools.builtin.shell import Shell
 from toddler.tools.locks import PathLockTable, resolve_lock_paths
 from toddler.tools.manager import ToolDecision, ToolManager
-from toddler.tools.policy import Decision, Permission
+from toddler.tools.policy import ActionType, Decision, Permission, RiskLevel
 from toddler.tools.registry import ToolRegistry
 
 # ---------------------------------------------------------------------------
@@ -296,7 +296,7 @@ class _PathTool(BaseTool):
         },
     }
     path_params = ("file_path",)
-    permission = Permission.WRITE
+    permission = Permission(ActionType.WRITE, RiskLevel.MUTATING)
 
     def __init__(self) -> None:
         self._entered: dict[str, asyncio.Event] = {}
@@ -337,7 +337,7 @@ class _PathTool(BaseTool):
 
 class _ReadPathTool(_PathTool):
     name = "path_read"
-    permission = Permission.READ
+    permission = Permission(ActionType.READ, RiskLevel.SAFE)
 
 
 class _ExplodingScopeTool(_PathTool):
@@ -359,6 +359,9 @@ def _manager(*tools: BaseTool, checkpoint_cb=None) -> ToolManager:
     return ToolManager(registry, checkpoint_cb=checkpoint_cb)
 
 
+_DEFAULT_PERMISSION = Permission(ActionType.WRITE, RiskLevel.MUTATING)
+
+
 def _execution(
     manager: ToolManager,
     tool_name: str,
@@ -366,7 +369,7 @@ def _execution(
     *,
     key: str | None = None,
     call_id: str = "c1",
-    permission: Permission = Permission.WRITE,
+    permission: Permission = _DEFAULT_PERMISSION,
 ) -> asyncio.Task[ToolResult]:
     params = {"file_path": str(path)}
     if key is not None:
@@ -491,7 +494,7 @@ async def test_manager_does_not_lock_non_mutating_read(tmp_path):
     read_result = await asyncio.wait_for(
         _execution(
             manager, reader.name, path, key="read",
-            permission=Permission.READ,
+            permission=Permission(ActionType.READ, RiskLevel.SAFE),
         ),
         5,
     )

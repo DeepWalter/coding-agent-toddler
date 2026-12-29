@@ -8,7 +8,9 @@ from enum import StrEnum
 from pathlib import Path
 
 from toddler.tools.policy import (
+    ActionType,
     Permission,
+    RiskLevel,
     display_path,
     expand_path,
 )
@@ -202,11 +204,15 @@ class BaseTool(ABC):
     - ``parameters`` (JSON Schema dict)
     - ``execute(**kwargs)`` → ToolResult
 
-    They MAY set ``permission`` (default: READ),
-    ``available_modes`` (default: every mode), ``visible`` (default:
-    True), ``backgroundable`` (default: True) and
-    ``require_description_parameter`` (default: True); a tool that
-    touches files declares them in ``path_params`` (or overrides
+    They MAY set:
+
+    * ``permission`` (default: ``(ActionType.READ, RiskLevel.SAFE)``)
+    * ``available_modes`` (default: every mode)
+    * ``visible`` (default:True)
+    * ``backgroundable`` (default: True)
+    * ``require_description_parameter`` (default: True)
+
+    A tool that touches files declares them in ``path_params`` (or overrides
     ``get_scope_paths``) so the gate can place the call.
     """
 
@@ -242,10 +248,11 @@ class BaseTool(ABC):
     #: — overrides that method instead of declaring these.
     path_params: tuple[str, ...] = ()
 
-    #: The permission tier this tool's calls need — READ unless the tool
-    #: mutates.  A tool that classifies per call (``Shell``, reading the
-    #: command string) overrides :meth:`get_permission` instead.
-    permission: Permission = Permission.READ
+    #: The inherent permission this tool's calls need — a ``SAFE`` read
+    #: unless the tool does more.  A tool that classifies per call
+    #: (``Shell``, reading the command string) overrides
+    #: :meth:`get_permission` instead.
+    permission: Permission = Permission(ActionType.READ, RiskLevel.SAFE)
 
     #: Whether a running call may be moved to the background while it
     #: executes, letting the loop continue with the next call in the same
@@ -290,12 +297,16 @@ class BaseTool(ABC):
     # ------------------------------------------------------------------
 
     def get_permission(self, **kwargs) -> Permission:  # noqa: ARG002
-        """Resolve the effective permission for a specific invocation.
+        """Resolve the inherent permission for a specific invocation.
 
-        Most tools answer with their static ``permission`` attribute, but
+        The answer pairs the call's :class:`~toddler.tools.policy.ActionType`
+        with the :class:`~toddler.tools.policy.RiskLevel` it carries.  Most
+        tools answer with their static ``permission`` attribute, but
         tools like ``Shell`` that need to inspect the parameters (e.g.
-        the command string) can override this method to return a dynamic
-        permission level.
+        the command string) can override this method to classify per
+        call.  How far the call reaches — its file scope — is not the
+        tool's to declare: the permission manager places it and elevates
+        the risk.
 
         The loop's gate always calls this method (not the attribute
         directly) so that dynamic classification works transparently.
@@ -305,14 +316,14 @@ class BaseTool(ABC):
     def forbidden_reason(self, **kwargs) -> str | None:  # noqa: ARG002
         """Why this call is refused outright, or ``None`` if it is not.
 
-        A call is refused outright when its tier is
-        :attr:`~toddler.tools.policy.Permission.SHELL_FORBIDDEN`; the
-        permission manager turns that tier into
+        A call is refused outright when its inherent risk is
+        :attr:`~toddler.tools.policy.RiskLevel.FORBIDDEN`; the permission
+        manager turns that risk into
         :attr:`~toddler.tools.policy.Decision.DENY` and asks this for the
         sentence that tells the model what was banned.  Most tools have
         no forbidden form and keep the default; tools that classify per
         call (``Shell``) read it out of the same analysis that produced
-        the tier.
+        the risk.
         """
         return None
 

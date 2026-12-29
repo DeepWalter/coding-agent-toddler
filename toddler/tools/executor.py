@@ -47,8 +47,8 @@ class ToolExecutor:
     It runs what the gate cleared and takes the checkpoint the caller's
     decision orders.  Availability and permission are the
     :class:`~toddler.tools.manager.ToolManager`'s job: the executor
-    reads no tier and checks no mode, so a direct caller gets exactly
-    what it passes.
+    reads no permission and checks no mode, so a direct caller gets
+    exactly what it passes.
 
     Parameters
     ----------
@@ -77,7 +77,7 @@ class ToolExecutor:
         """Resolve, checkpoint, and run a single tool call.
 
         *mutating* is the caller's classification of the call — what it read
-        from the tool's tier, via
+        from the tool's inherent permission, via
         :attr:`~toddler.tools.policy.Permission.is_mutating` — and it orders
         the checkpoint only: a call that changes state gets its snapshot
         taken before it runs.

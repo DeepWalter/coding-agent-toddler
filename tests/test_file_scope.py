@@ -1,7 +1,7 @@
 """File scope — placing a path, and the tool that reports where it reaches.
 
 :class:`~toddler.tools.policy.FileScopePolicy` answers the question a
-permission tier cannot: *where* does this call reach.  A file inside the
+inherent permission cannot: *where* does this call reach.  A file inside the
 workspace is the agent's own ground, a file outside it is the user's call,
 and a restricted file is nobody's — the policy is what makes ``.env`` a
 refusal rather than a confirmation prompt.

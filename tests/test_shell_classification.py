@@ -16,11 +16,13 @@ import pytest
 from toddler.tools.builtin.shell import Shell, classify_command
 from toddler.tools.builtin.shell.tool import _run_command
 from toddler.tools.policy import (
+    ActionType,
     Decision,
     FileScope,
     Permission,
     PermissionManager,
     PermissionMode,
+    RiskLevel,
 )
 
 # ---------------------------------------------------------------------------
@@ -43,7 +45,7 @@ class TestSegmentChaining:
         ],
     )
     def test_a_safe_prefix_does_not_launder_the_rest(self, command):
-        assert classify_command(command) is Permission.SHELL_DANGEROUS
+        assert classify_command(command) == Permission(ActionType.EXECUTE, RiskLevel.DANGEROUS)
 
     @pytest.mark.parametrize(
         "command",
@@ -55,11 +57,11 @@ class TestSegmentChaining:
         ],
     )
     def test_all_segments_safe_is_safe(self, command):
-        assert classify_command(command) is Permission.SHELL_SAFE
+        assert classify_command(command) == Permission(ActionType.EXECUTE, RiskLevel.SAFE)
 
     def test_a_separator_inside_quotes_is_not_a_boundary(self):
         """Quoting is what keeps this one command."""
-        assert classify_command('echo "a; b"') is Permission.SHELL_SAFE
+        assert classify_command('echo "a; b"') == Permission(ActionType.EXECUTE, RiskLevel.SAFE)
 
 
 # ---------------------------------------------------------------------------
@@ -87,7 +89,7 @@ class TestKnownShapes:
         ],
     )
     def test_safe(self, command):
-        assert classify_command(command) is Permission.SHELL_SAFE
+        assert classify_command(command) == Permission(ActionType.EXECUTE, RiskLevel.SAFE)
 
     @pytest.mark.parametrize(
         "command",
@@ -103,7 +105,7 @@ class TestKnownShapes:
         ],
     )
     def test_dangerous(self, command):
-        assert classify_command(command) is Permission.SHELL_DANGEROUS
+        assert classify_command(command) == Permission(ActionType.EXECUTE, RiskLevel.DANGEROUS)
 
     @pytest.mark.parametrize(
         "command",
@@ -111,7 +113,7 @@ class TestKnownShapes:
     )
     def test_a_flag_does_not_hide_the_subcommand(self, command):
         """Scanning every argument rather than the subcommand slot."""
-        assert classify_command(command) is Permission.SHELL_DANGEROUS
+        assert classify_command(command) == Permission(ActionType.EXECUTE, RiskLevel.DANGEROUS)
 
 
 # ---------------------------------------------------------------------------
@@ -126,7 +128,7 @@ class TestInvisibleNesting:
         "command", ["echo $(ls)", "echo `ls`", 'echo "$(python x)"'],
     )
     def test_dangerous(self, command):
-        assert classify_command(command) is Permission.SHELL_DANGEROUS
+        assert classify_command(command) == Permission(ActionType.EXECUTE, RiskLevel.DANGEROUS)
 
 
 class TestUnparseable:
@@ -134,10 +136,10 @@ class TestUnparseable:
 
     @pytest.mark.parametrize("command", ["", "   ", 'echo "unbalanced'])
     def test_dangerous(self, command):
-        assert classify_command(command) is Permission.SHELL_DANGEROUS
+        assert classify_command(command) == Permission(ActionType.EXECUTE, RiskLevel.DANGEROUS)
 
 
-class TestMutatingTier:
+class TestMutatingCommands:
     """Recognized writes need confirmation in MANUAL but are not dangerous."""
 
     @pytest.mark.parametrize(
@@ -151,7 +153,7 @@ class TestMutatingTier:
         ],
     )
     def test_mutating(self, command):
-        assert classify_command(command) is Permission.SHELL_MUTATING
+        assert classify_command(command) == Permission(ActionType.EXECUTE, RiskLevel.MUTATING)
 
 
 # ---------------------------------------------------------------------------
@@ -164,10 +166,10 @@ class TestShellTool:
 
     def test_permission_comes_from_the_command(self):
         tool = Shell()
-        assert tool.get_permission(command="ls -la") is Permission.SHELL_SAFE
+        assert tool.get_permission(command="ls -la") == Permission(ActionType.EXECUTE, RiskLevel.SAFE)
         assert (
             tool.get_permission(command="ls && rm -rf /tmp/x")
-            is Permission.SHELL_DANGEROUS
+            == Permission(ActionType.EXECUTE, RiskLevel.DANGEROUS)
         )
 
     async def test_a_multi_line_command_runs_every_line(self):
@@ -193,11 +195,11 @@ class TestShellTool:
 
 
 # ---------------------------------------------------------------------------
-# Forbidden tier — backgrounding and detaching constructs
+# Forbidden risk — backgrounding and detaching constructs
 # ---------------------------------------------------------------------------
 
 
-class TestForbiddenTier:
+class TestForbiddenCommands:
     """Commands that outlive or escape the foreground shell are banned."""
 
     @pytest.mark.parametrize(
@@ -226,7 +228,7 @@ class TestForbiddenTier:
         ],
     )
     def test_forbidden(self, command):
-        assert classify_command(command) is Permission.SHELL_FORBIDDEN
+        assert classify_command(command) == Permission(ActionType.EXECUTE, RiskLevel.FORBIDDEN)
 
     @pytest.mark.parametrize(
         "command",
@@ -239,7 +241,7 @@ class TestForbiddenTier:
     def test_redirections_and_quoted_ampersands_are_not_backgrounding(
         self, command,
     ):
-        assert classify_command(command) is not Permission.SHELL_FORBIDDEN
+        assert classify_command(command) != Permission(ActionType.EXECUTE, RiskLevel.FORBIDDEN)
 
     def test_reason_names_the_banned_construct(self):
         tool = Shell()
@@ -251,7 +253,7 @@ class TestForbiddenTier:
     @pytest.mark.parametrize("scope", list(FileScope))
     def test_denied_in_every_mode_and_scope(self, mode, scope):
         decision = PermissionManager().decide(
-            Permission.SHELL_FORBIDDEN, scope, mode,
+            Permission(ActionType.EXECUTE, RiskLevel.FORBIDDEN), scope, mode,
         )
         assert decision is Decision.DENY
 
@@ -259,7 +261,7 @@ class TestForbiddenTier:
         message = PermissionManager().blocked_message(
             Shell(),
             {"command": "sleep 5 &"},
-            permission=Permission.SHELL_FORBIDDEN,
+            permission=Permission(ActionType.EXECUTE, RiskLevel.FORBIDDEN),
         )
 
         assert "Blocked" in message

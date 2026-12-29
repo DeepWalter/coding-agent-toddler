@@ -24,9 +24,9 @@ class ShellAnalysis:
     could not be resolved to concrete paths.  ``cwd`` is the resolved
     working directory, or the original value if it could not be resolved.
     ``forbidden`` names a banned construct the command uses (background
-    execution); when set, ``permission`` is
-    :attr:`~toddler.tools.policy.Permission.SHELL_FORBIDDEN` and the
-    other fields describe the command it would have run.
+    execution); when set, ``permission.risk`` is
+    :attr:`~toddler.tools.policy.RiskLevel.FORBIDDEN` and the other fields
+    describe the command it would have run.
     """
 
     permission: Permission

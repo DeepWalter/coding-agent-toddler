@@ -24,10 +24,12 @@ from toddler.tools.manager import (
     ToolManager,
 )
 from toddler.tools.policy import (
+    ActionType,
     Decision,
     FileScopePolicy,
     Permission,
     PermissionMode,
+    RiskLevel,
 )
 from toddler.tools.prompts import (
     AnswerVerdict,
@@ -61,13 +63,13 @@ class _EchoTool(BaseTool):
             output=f"Echo: {kwargs.get('message', '')}",
         )
 
-    permission = Permission.READ
+    permission = Permission(ActionType.READ, RiskLevel.SAFE)
 
 
 class _WriteTool(_EchoTool):
     name = "write_stuff"
 
-    permission = Permission.WRITE
+    permission = Permission(ActionType.WRITE, RiskLevel.MUTATING)
 
 
 class _UnclassifiableTool(_EchoTool):
@@ -169,7 +171,8 @@ def test_an_unknown_tool_is_allowed_for_the_executor_to_answer():
     )
     assert decision.permission is None
     assert decision.decision is Decision.ALLOW
-    # No tier read: checkpoint as mutating rather than skip the snapshot.
+    # No permission read: checkpoint as mutating rather than skip the
+    # snapshot.
     assert decision.mutating is True
 
 
@@ -177,7 +180,7 @@ def test_a_read_is_allowed_under_manual_gating():
     decision = ToolManager(_registry(_EchoTool())).decision_for(
         _call("echo"), _state(),
     )
-    assert decision.permission is Permission.READ
+    assert decision.permission == Permission(ActionType.READ, RiskLevel.SAFE)
     assert decision.decision is Decision.ALLOW
     assert decision.mutating is False
 
@@ -186,7 +189,7 @@ def test_a_write_asks_under_manual_gating():
     decision = ToolManager(_registry(_WriteTool())).decision_for(
         _call("write_stuff"), _state(),
     )
-    assert decision.permission is Permission.WRITE
+    assert decision.permission == Permission(ActionType.WRITE, RiskLevel.MUTATING)
     assert decision.decision is Decision.ASK
     assert decision.mutating is True
 
@@ -420,7 +423,7 @@ async def test_a_declined_pause_finishes_cancelled():
 async def test_an_available_call_runs_and_carries_the_call_id():
     tool = _EchoTool()
     manager = ToolManager(_registry(tool))
-    decision = ToolDecision(Permission.READ, Decision.ALLOW)
+    decision = ToolDecision(Permission(ActionType.READ, RiskLevel.SAFE), Decision.ALLOW)
     result = await manager.execute(
         ToolCall(
             tool_id="c9", tool_name="echo", parameters={"message": "hi"},
@@ -442,7 +445,7 @@ async def test_extra_params_are_injected():
     result = await manager.execute(
         _call("echo"),
         state=_state(),
-        decision=ToolDecision(Permission.READ, Decision.ALLOW),
+        decision=ToolDecision(Permission(ActionType.READ, RiskLevel.SAFE), Decision.ALLOW),
         extra_params={"injected": "value"},
     )
 
@@ -461,7 +464,7 @@ async def test_every_call_receives_the_live_turn_state():
     await manager.execute(
         _call("echo"),
         state=state,
-        decision=ToolDecision(Permission.READ, Decision.ALLOW),
+        decision=ToolDecision(Permission(ActionType.READ, RiskLevel.SAFE), Decision.ALLOW),
     )
 
     assert tool.seen["agent_state"] is state
@@ -478,7 +481,7 @@ async def test_an_unavailable_call_does_not_run_or_checkpoint():
     result = await manager.execute(
         _call("plan_only"),
         state=_state(mode=AgentMode.EXECUTE),
-        decision=ToolDecision(Permission.WRITE, Decision.ASK),
+        decision=ToolDecision(Permission(ActionType.WRITE, RiskLevel.MUTATING), Decision.ASK),
     )
 
     assert result.success is False
@@ -497,7 +500,7 @@ async def test_a_mutating_decision_orders_the_checkpoint():
     result = await manager.execute(
         _call("write_stuff"),
         state=_state(),
-        decision=ToolDecision(Permission.WRITE, Decision.ASK),
+        decision=ToolDecision(Permission(ActionType.WRITE, RiskLevel.MUTATING), Decision.ASK),
     )
 
     assert result.success
@@ -515,7 +518,7 @@ async def test_a_non_mutating_decision_skips_the_checkpoint():
     result = await manager.execute(
         _call("echo"),
         state=_state(),
-        decision=ToolDecision(Permission.READ, Decision.ALLOW),
+        decision=ToolDecision(Permission(ActionType.READ, RiskLevel.SAFE), Decision.ALLOW),
     )
 
     assert result.success
@@ -549,7 +552,7 @@ async def test_gated_allow_runs_the_call():
     result, effect = await manager.execute_gated(
         _call("echo"),
         state=_state(),
-        decision=ToolDecision(Permission.READ, Decision.ALLOW),
+        decision=ToolDecision(Permission(ActionType.READ, RiskLevel.SAFE), Decision.ALLOW),
     )
 
     assert result.success
@@ -565,7 +568,7 @@ async def test_gated_deny_answers_blocked_without_running():
     result, effect = await manager.execute_gated(
         _call("restricted"),
         state=_state(),
-        decision=ToolDecision(Permission.READ, Decision.DENY),
+        decision=ToolDecision(Permission(ActionType.READ, RiskLevel.SAFE), Decision.DENY),
     )
 
     assert result.success is False
@@ -600,7 +603,7 @@ async def test_a_granted_question_pause_runs_with_the_payload():
     result, effect = await manager.execute_gated(
         _call("echo"),
         state=_state(),
-        decision=ToolDecision(Permission.INTERACT, Decision.ASK),
+        decision=ToolDecision(Permission(ActionType.INTERACT, RiskLevel.SAFE), Decision.ASK),
         verdict=AnswerVerdict.GRANTED,
         answers=[PromptAnswer(choice=0)],
         questions=(question,),
@@ -620,7 +623,7 @@ async def test_a_granted_auto_row_injects_the_permission_mode():
     result, effect = await manager.execute_gated(
         _call("echo"),
         state=_state(),
-        decision=ToolDecision(Permission.WRITE, Decision.ASK),
+        decision=ToolDecision(Permission(ActionType.WRITE, RiskLevel.MUTATING), Decision.ASK),
         verdict=AnswerVerdict.GRANTED,
         answers=[PromptAnswer(choice=1)],
         permission_mode=PermissionMode.AUTO,
@@ -639,7 +642,7 @@ async def test_no_permission_mode_is_injected_without_the_auto_row():
     result, effect = await manager.execute_gated(
         _call("echo"),
         state=_state(),
-        decision=ToolDecision(Permission.WRITE, Decision.ASK),
+        decision=ToolDecision(Permission(ActionType.WRITE, RiskLevel.MUTATING), Decision.ASK),
         verdict=AnswerVerdict.GRANTED,
         answers=[PromptAnswer(choice=0)],
     )
@@ -657,7 +660,7 @@ async def test_feedback_refuses_with_the_users_words_and_continues():
     result, effect = await manager.execute_gated(
         _call("echo"),
         state=_state(),
-        decision=ToolDecision(Permission.INTERACT, Decision.ASK),
+        decision=ToolDecision(Permission(ActionType.INTERACT, RiskLevel.SAFE), Decision.ASK),
         verdict=AnswerVerdict.FEEDBACK,
         answers=[PromptAnswer(choice=0, content="use the other file")],
     )
@@ -676,7 +679,7 @@ async def test_a_denied_answer_denies_the_call():
     result, effect = await manager.execute_gated(
         _call("echo"),
         state=_state(),
-        decision=ToolDecision(Permission.INTERACT, Decision.ASK),
+        decision=ToolDecision(Permission(ActionType.INTERACT, RiskLevel.SAFE), Decision.ASK),
         verdict=AnswerVerdict.DENIED,
         answers=[PromptAnswer(choice=0)],
     )
@@ -695,7 +698,7 @@ async def test_a_declined_pause_cancels_the_turn():
     result, effect = await manager.execute_gated(
         _call("echo"),
         state=_state(),
-        decision=ToolDecision(Permission.INTERACT, Decision.ASK),
+        decision=ToolDecision(Permission(ActionType.INTERACT, RiskLevel.SAFE), Decision.ASK),
         declined=True,
     )
 
@@ -718,7 +721,7 @@ async def test_a_declined_question_pause_keeps_the_questions():
     result, effect = await manager.execute_gated(
         _call("echo"),
         state=_state(),
-        decision=ToolDecision(Permission.INTERACT, Decision.ASK),
+        decision=ToolDecision(Permission(ActionType.INTERACT, RiskLevel.SAFE), Decision.ASK),
         questions=(question,),
         declined=True,
     )

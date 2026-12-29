@@ -16,7 +16,12 @@ from toddler.tools.builtin.shell.analysis import (
     analyze_shell_command,
     classify_command,
 )
-from toddler.tools.policy import Permission, display_path
+from toddler.tools.policy import (
+    ActionType,
+    Permission,
+    RiskLevel,
+    display_path,
+)
 from toddler.tools.registry import TOOL_CATALOG
 
 if TYPE_CHECKING:
@@ -80,11 +85,12 @@ def _lock_paths(analysis: ShellAnalysis) -> list[Path] | None:
 class Shell(BaseTool):
     """Execute a shell command with timeout and working-directory support.
 
-    Commands are **classified** before execution:
-    - ``SHELL_SAFE`` — read-only / introspection commands (auto-approved)
-    - ``SHELL_MUTATING`` — bounded writes (confirm by default, auto in AUTO)
-    - ``SHELL_DANGEROUS`` — everything else (always requires confirmation)
-    - ``SHELL_FORBIDDEN`` — backgrounding and detaching constructs, refused
+    Commands are **classified** before execution — the action is always
+    ``EXECUTE`` and the risk is one of:
+    - ``SAFE`` — read-only / introspection commands (auto-approved)
+    - ``MUTATING`` — bounded writes (confirm by default, auto in AUTO)
+    - ``DANGEROUS`` — everything else (always requires confirmation)
+    - ``FORBIDDEN`` — backgrounding and detaching constructs, refused
       outright with no approval prompt
 
     Output is truncated to a configurable maximum length to prevent
@@ -135,13 +141,13 @@ class Shell(BaseTool):
     # Permission (dynamic — based on the command string)
     # ------------------------------------------------------------------
 
-    #: Static fallback: SHELL_SAFE (classification is done per-call).
-    permission = Permission.SHELL_SAFE
+    #: Static fallback: a safe execute (classification is done per-call).
+    permission = Permission(ActionType.EXECUTE, RiskLevel.SAFE)
 
     def get_permission(self, **kwargs) -> Permission:
         command = str(kwargs.get("command", ""))
         if not command:
-            return Permission.SHELL_DANGEROUS
+            return Permission(ActionType.EXECUTE, RiskLevel.DANGEROUS)
         return classify_command(command)
 
     def forbidden_reason(self, **kwargs) -> str | None:
@@ -190,7 +196,8 @@ class Shell(BaseTool):
         command: str,
         working_dir: str | None = None,
         timeout: int | None = None,
-        *, agent_state: AgentState | None = None,
+        *,
+        agent_state: AgentState | None = None,  # noqa: ARG002
     ) -> ToolResult:
         cwd = str(_working_dir(working_dir))
         if working_dir and not Path(cwd).is_dir():
@@ -201,7 +208,7 @@ class Shell(BaseTool):
                 error=f"Working directory does not exist: {cwd}",
             )
 
-        reason = self.forbidden_reason(command=command, working_dir=working_dir)
+        reason = self.forbidden_reason(command=command, working_dir=working_dir)  # noqa: E501
         if reason is not None:
             return ToolResult(
                 tool_name=self.name,

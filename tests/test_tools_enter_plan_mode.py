@@ -12,7 +12,7 @@ from toddler.tools.base import (
     AgentMode,
 )
 from toddler.tools.builtin.plan import ENTER_PLAN_MODE_NAME, EnterPlanModeTool
-from toddler.tools.policy import Permission
+from toddler.tools.policy import ActionType, Permission, RiskLevel
 
 
 def _tool() -> EnterPlanModeTool:
@@ -45,7 +45,7 @@ def test_the_tool_is_read_only_and_drawn():
     tool = _tool()
     assert tool.name == ENTER_PLAN_MODE_NAME
     assert tool.require_description_parameter is False
-    assert tool.permission is Permission.READ
+    assert tool.permission == Permission(ActionType.READ, RiskLevel.SAFE)
     assert tool.visible is True
     assert tool.available_modes == frozenset({AgentMode.EXECUTE})
     assert ENTER_PLAN_MODE_NAME not in hidden_tool_names()

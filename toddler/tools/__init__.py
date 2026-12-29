@@ -28,10 +28,12 @@ from toddler.tools.manager import (
 )
 from toddler.tools.pause import PendingApproval
 from toddler.tools.policy import (
+    ActionType,
     Decision,
     FileScope,
     FileScopePolicy,
     Permission,
+    RiskLevel,
 )
 from toddler.tools.prompts import (
     AnswerVerdict,
@@ -61,10 +63,12 @@ __all__ = [
     "Question",
     "QuestionChoice",
     "QuestionValidationError",
+    "ActionType",
     "Decision",
     "FileScope",
     "FileScopePolicy",
     "Permission",
+    "RiskLevel",
     "ToolCall",
     "ToolResult",
     # Registry

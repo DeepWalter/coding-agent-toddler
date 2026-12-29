@@ -35,7 +35,7 @@ from toddler.tools.manager import (
     ToolDecision,
     ToolManager,
 )
-from toddler.tools.policy import Decision, Permission
+from toddler.tools.policy import ActionType, Decision, Permission, RiskLevel
 from toddler.tools.prompts import PromptAnswer
 
 
@@ -243,7 +243,9 @@ async def test_the_manager_refuses_without_running_or_checkpointing():
     result = await manager.execute(
         ToolCall(tool_id="c1", tool_name=tool.name, parameters={}),
         state=_state(mode=AgentMode.EXECUTE),
-        decision=ToolDecision(Permission.WRITE, Decision.ASK),
+        decision=ToolDecision(
+            Permission(ActionType.WRITE, RiskLevel.MUTATING), Decision.ASK,
+        ),
     )
 
     assert result.success is False
@@ -263,7 +265,9 @@ async def test_the_manager_runs_an_available_call():
     result = await manager.execute(
         ToolCall(tool_id="c1", tool_name=tool.name, parameters={}),
         state=_state(mode=AgentMode.PLAN),
-        decision=ToolDecision(Permission.READ, Decision.ALLOW),
+        decision=ToolDecision(
+            Permission(ActionType.READ, RiskLevel.SAFE), Decision.ALLOW,
+        ),
     )
 
     assert result.success is True

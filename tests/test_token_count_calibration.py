@@ -297,7 +297,7 @@ class TestAgentLoopRecordUsageIntegration:
         from toddler.config.settings import Settings
         from toddler.tools.base import BaseTool, ToolResult
         from toddler.tools.manager import ToolManager
-        from toddler.tools.policy import Permission
+        from toddler.tools.policy import ActionType, Permission, RiskLevel
         from toddler.tools.registry import ToolRegistry
 
         # Simulates: first call tool_use → second call end_turn.
@@ -351,7 +351,7 @@ class TestAgentLoopRecordUsageIntegration:
                     success=True, output=f"Echo: {kwargs.get('message', '')}",
                 )
 
-            permission = Permission.READ
+            permission = Permission(ActionType.READ, RiskLevel.SAFE)
 
         registry = ToolRegistry()
         registry.register(EchoTool())

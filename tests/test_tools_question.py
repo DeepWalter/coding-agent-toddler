@@ -14,11 +14,13 @@ from toddler.tools.builtin.question import (
     parse_questions,
 )
 from toddler.tools.policy import (
+    ActionType,
     Decision,
     FileScope,
     Permission,
     PermissionManager,
     PermissionMode,
+    RiskLevel,
 )
 from toddler.tools.prompts import (
     ChoiceType,
@@ -74,7 +76,7 @@ class TestDeclaration:
         assert tool.name == "ask_user"
         assert tool.visible is True
         assert tool.available_modes == ALL_MODES
-        assert tool.permission is Permission.INTERACT
+        assert tool.permission == Permission(ActionType.INTERACT, RiskLevel.SAFE)
 
     def test_schema_carries_the_bounds_and_no_description_param(self):
         schema = QuestionTool().to_api_schema()["function"]
@@ -101,23 +103,23 @@ class TestDeclaration:
 
 
 # ---------------------------------------------------------------------------
-# The interact tier
+# The interact action
 # ---------------------------------------------------------------------------
 
 
-class TestInteractTier:
+class TestInteractAction:
     """``INTERACT`` asks under every mode: the pause is input."""
 
     @pytest.mark.parametrize("mode", [PermissionMode.MANUAL, PermissionMode.AUTO])
     def test_it_always_asks(self, mode):
         manager = PermissionManager()
         assert manager.decide(
-            Permission.INTERACT, FileScope.WORKSPACE, mode,
+            Permission(ActionType.INTERACT, RiskLevel.SAFE), FileScope.WORKSPACE, mode,
         ) is Decision.ASK
 
     def test_it_is_not_mutating(self):
         # No checkpoint precedes a pause that only reads the user.
-        assert Permission.INTERACT.is_mutating is False
+        assert Permission(ActionType.INTERACT, RiskLevel.SAFE).is_mutating is False
 
 
 # ---------------------------------------------------------------------------
