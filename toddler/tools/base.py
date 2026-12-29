@@ -7,13 +7,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 
-from toddler.tools.policy import (
-    ActionType,
-    Permission,
-    RiskLevel,
-    display_path,
-    expand_path,
-)
+from toddler.tools.policy import ActionType, Permission, RiskLevel
 from toddler.tools.prompts import (
     ALLOW_CALL_TITLE,
     DEFAULT_SINGLE_CHOICES,
@@ -21,6 +15,7 @@ from toddler.tools.prompts import (
     PromptChoices,
     ToolCallPrompt,
 )
+from toddler.tools.utils import display_path, expand_path
 
 # ---------------------------------------------------------------------------
 # Operating modes a tool can declare itself available in
@@ -473,7 +468,7 @@ class BaseTool(ABC):
 
         An argument of the wrong shape — the model sent a number where a
         path belongs — falls through to the next tier rather than raising,
-        for the same reason :func:`_expand_path` refuses it: a classifier
+        for the same reason :func:`expand_path` refuses it: a classifier
         runs on model-authored arguments, and a value the tool cannot use
         must not take the turn down at the gate that offers to run it.
         """

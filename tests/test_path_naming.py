@@ -17,7 +17,7 @@ import pytest
 
 from toddler.tools.builtin.files import ReadFile, WriteFile
 from toddler.tools.builtin.search import Grep
-from toddler.tools.policy import display_path
+from toddler.tools.utils import display_path
 
 # ---------------------------------------------------------------------------
 # The helper

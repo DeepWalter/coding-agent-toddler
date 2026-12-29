@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from toddler.tools.builtin import EXPANSION_MARK
+from toddler.tools.utils import normalize_path, resolve_path
 
 if TYPE_CHECKING:
     from toddler.tools.base import BaseTool
@@ -33,8 +34,6 @@ __all__ = [
     "PermissionManager",
     "PermissionMode",
     "RiskLevel",
-    "display_path",
-    "expand_path",
 ]
 
 
@@ -158,92 +157,6 @@ class Decision(Enum):
 # File scope
 # ---------------------------------------------------------------------------
 
-
-def expand_path(
-    value: str | os.PathLike[str] | None,
-    *,
-    base: Path | None = None,
-) -> Path | None:
-    """*value* as an absolute path with ``~`` expanded, or ``None``.
-
-    A relative value is joined to *base* when one is given, and left to
-    the process working directory otherwise (what the tools themselves
-    do).  Unusable input answers ``None`` rather than raising: a
-    classifier runs on model-authored arguments before the call is
-    dispatched, and an empty string, a NUL or a ``~nosuchuser`` must not
-    take the run down.  ``None`` is not a hole — the caller reads it as
-    outside every scope.
-    """
-    if value is None or (isinstance(value, str) and not value.strip()):
-        return None
-    try:
-        path = Path(value).expanduser()
-    except (RuntimeError, ValueError):
-        return None
-    if base is not None and not path.is_absolute():
-        path = base / path
-    return path
-
-
-def _resolve_path(
-    value: str | os.PathLike[str] | None,
-    *,
-    base: Path | None = None,
-) -> Path | None:
-    """What a call naming *value* would open — symlinks followed."""
-    path = expand_path(value, base=base)
-    if path is None:
-        return None
-    try:
-        return path.resolve()
-    except (OSError, RuntimeError, ValueError):
-        return None
-
-
-def display_path(value: str | os.PathLike[str]) -> Path:
-    """*value* as an absolute path with the links left where they are.
-
-    What a tool opens is the resolved path; what a message should name is
-    the path the caller wrote.  On macOS whole trees differ between the
-    two — ``/tmp`` is ``/private/tmp``, ``/home`` is
-    ``/System/Volumes/Data/home`` — and someone looking for the file they
-    named is served better by the spelling they used.
-
-    A path whose ``..`` stands after a link is the exception, and is
-    resolved: the kernel reads ``link/..`` as the parent of what the link
-    points at, not of the link, so the spelling as written would name a
-    file the call never touches.
-    """
-    try:
-        path = Path(value).expanduser()
-    except (RuntimeError, ValueError):
-        # ``~user`` for a user this machine has not got, or a NUL — the
-        # caller's own handling refuses it; there is nothing to name.
-        return Path(str(value))
-    if ".." in path.parts:
-        return path.resolve()
-    return Path(os.path.abspath(path))
-
-
-def _normalize_path(
-    value: str | os.PathLike[str] | None,
-    *,
-    base: Path | None = None,
-) -> Path | None:
-    """How *value* was written — no symlink followed.
-
-    :func:`_resolve_path` answers what a call would open; this answers
-    what it names.  Both are asked about the restricted list: a path
-    listed as restricted stays restricted once it has been swapped for a
-    symlink pointing elsewhere, which the resolved reading alone would
-    report as merely external.
-    """
-    path = expand_path(value, base=base)
-    if path is None:
-        return None
-    return Path(os.path.normpath(path))
-
-
 class FileScopePolicy:
     """Places a path — workspace, external, or restricted.
 
@@ -277,7 +190,7 @@ class FileScopePolicy:
         self._root = Path(workspace_root).expanduser().resolve()
         entries: list[Path] = []
         for entry in restricted:
-            resolved = _resolve_path(entry, base=self._root)
+            resolved = resolve_path(entry, base=self._root)
             if resolved is not None:
                 entries.append(resolved)
         self._restricted = tuple(entries)
@@ -322,14 +235,14 @@ class FileScopePolicy:
         still wins — a path the user listed is refused however it is
         spelled.
         """
-        resolved = _resolve_path(path, base=self._root)
+        resolved = resolve_path(path, base=self._root)
         if resolved is None:
             return FileScope.EXTERNAL
         if self._is_restricted(resolved):
             return FileScope.RESTRICTED
         # A restricted entry that is now a link out of the tree is still
         # the path the user listed, so the lexical reading is asked too.
-        lexical = _normalize_path(path, base=self._root)
+        lexical = normalize_path(path, base=self._root)
         if lexical is not None and self._is_restricted(lexical):
             return FileScope.RESTRICTED
         if EXPANSION_MARK in str(path):

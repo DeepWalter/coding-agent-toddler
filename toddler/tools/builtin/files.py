@@ -10,14 +10,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from toddler.tools.base import BaseTool, ToolResult
-from toddler.tools.policy import (
-    ActionType,
-    Permission,
-    RiskLevel,
-    display_path,
-    expand_path,
-)
+from toddler.tools.policy import ActionType, Permission, RiskLevel
 from toddler.tools.registry import TOOL_CATALOG
+from toddler.tools.utils import display_path, expand_path
 
 if TYPE_CHECKING:
     from toddler.agent.state import AgentState
