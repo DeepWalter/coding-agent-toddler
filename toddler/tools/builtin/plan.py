@@ -136,8 +136,6 @@ class EnterPlanModeTool(BaseTool):
     #: decision.
     permission = Permission(ActionType.READ, RiskLevel.SAFE)
 
-    backgroundable = False
-
     async def execute(
         self, *, agent_state: AgentState | None = None,
     ) -> ToolResult:
@@ -209,8 +207,6 @@ class ProposePlanTool(BaseTool):
 
     #: Input, not risk: the pause is the user's plan decision.
     permission = Permission(ActionType.INTERACT, RiskLevel.SAFE)
-
-    backgroundable = False
 
     def _prompt_title(self, **kwargs) -> str:  # noqa: ARG002
         """The pause asks for a decision on the plan, not an approval."""

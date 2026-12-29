@@ -272,8 +272,6 @@ class TodoWriteTool(BaseTool):
     #: Bookkeeping only — never gated.
     permission = Permission(ActionType.READ, RiskLevel.SAFE)
 
-    backgroundable = False
-
     async def execute(
         self, todos: object, *,
         agent_state: AgentState | None = None,

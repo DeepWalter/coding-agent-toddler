@@ -22,9 +22,16 @@ from toddler.context.manager import ContextManager
 from toddler.llm import LLMResponse, Message, MessageBlock, TokenUsage
 from toddler.tools.base import BaseTool, ToolResult
 from toddler.tools.builtin.files import EditFile, ReadFile, WriteFile
-from toddler.tools.builtin.git import GitBranch, GitCommit, GitStatus
+from toddler.tools.builtin.git import (
+    GitBranch,
+    GitCommit,
+    GitDiff,
+    GitLog,
+    GitStatus,
+)
 from toddler.tools.builtin.plan import EnterPlanModeTool, ProposePlanTool
 from toddler.tools.builtin.question import QuestionTool
+from toddler.tools.builtin.search import Glob, Grep
 from toddler.tools.builtin.shell import Shell
 from toddler.tools.builtin.todo import TodoWriteTool
 from toddler.tools.manager import ToolManager
@@ -518,21 +525,24 @@ async def test_next_call_pauses_while_background_task_runs():
 # ---------------------------------------------------------------------------
 
 
-def test_mutating_tools_are_not_backgroundable():
+def test_only_eligible_tools_are_backgroundable():
+    # Off by default: control tools, pure interaction, and local mutators
+    # do not opt in.
+    assert BaseTool.backgroundable is False
     for tool_cls in (
         EnterPlanModeTool,
         ProposePlanTool,
         TodoWriteTool,
+        QuestionTool,
         WriteFile,
         EditFile,
         GitCommit,
         GitBranch,
     ):
         assert tool_cls.backgroundable is False
-    # Pure interaction does not opt out: the executing-only gate already
-    # keeps a paused ask_user call from being detached.
+    # Only the read-only tools and Shell opt in.
     for tool_cls in (
-        QuestionTool, ReadFile, Shell, GitStatus,
+        ReadFile, Shell, Grep, Glob, GitStatus, GitDiff, GitLog,
     ):
         assert tool_cls.backgroundable is True
 

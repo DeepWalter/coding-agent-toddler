@@ -143,6 +143,9 @@ class GitStatus(_RepoScopedTool):
 
     permission = Permission(ActionType.READ, RiskLevel.SAFE)
 
+    #: A git read touches nothing; the loop may continue while it runs.
+    backgroundable = True
+
     async def execute(
         self,
         repo_path: str | None = None,
@@ -213,6 +216,9 @@ class GitDiff(_RepoScopedTool):
     }
 
     permission = Permission(ActionType.READ, RiskLevel.SAFE)
+
+    #: A git read touches nothing; the loop may continue while it runs.
+    backgroundable = True
 
     async def execute(
         self,
@@ -296,6 +302,9 @@ class GitLog(_RepoScopedTool):
 
     permission = Permission(ActionType.READ, RiskLevel.SAFE)
 
+    #: A git read touches nothing; the loop may continue while it runs.
+    backgroundable = True
+
     async def execute(
         self,
         repo_path: str | None = None,
@@ -369,9 +378,6 @@ class GitCommit(_RepoScopedTool):
     }
 
     permission = Permission(ActionType.WRITE, RiskLevel.MUTATING)
-
-    #: Fast repo mutation; no async tail worth backgrounding.
-    backgroundable = False
 
     async def execute(
         self,
@@ -448,9 +454,6 @@ class GitBranch(_RepoScopedTool):
 
     # Dynamic: listing is a safe read; creating/deleting is a mutating write
     permission = Permission(ActionType.READ, RiskLevel.SAFE)
-
-    #: Creating/deleting branches mutates the repo; listing is instant.
-    backgroundable = False
 
     def get_permission(self, **kwargs) -> Permission:
         if kwargs.get("name") or kwargs.get("delete"):

@@ -209,7 +209,7 @@ class BaseTool(ABC):
     * ``permission`` (default: ``(ActionType.READ, RiskLevel.SAFE)``)
     * ``available_modes`` (default: every mode)
     * ``visible`` (default:True)
-    * ``backgroundable`` (default: True)
+    * ``backgroundable`` (default: False)
     * ``require_description_parameter`` (default: True)
 
     A tool that touches files declares them in ``path_params`` (or overrides
@@ -256,14 +256,13 @@ class BaseTool(ABC):
 
     #: Whether a running call may be moved to the background while it
     #: executes, letting the loop continue with the next call in the same
-    #: assistant message.  Only currently executing calls are eligible:
-    #: a call waiting at a permission or question gate cannot be detached,
-    #: so pure-interaction tools keep the default.  Control tools that
-    #: mutate ``AgentState`` set this ``False`` so their ordering cannot
-    #: race with later calls; fast local mutators (file writes, git
-    #: commit/branch) opt out too, since they have no async tail and
-    #: concurrent mutations to one path/repo would race.
-    backgroundable: bool = True
+    #: assistant message.  Off by default: a tool opts in when its work
+    #: can outlive the call without racing later calls on shared state —
+    #: the read-only tools and ``Shell``.  Control tools that mutate
+    #: ``AgentState``, pure-interaction tools (a call waiting at a gate
+    #: cannot be detached), and fast local mutators (file writes, git
+    #: commit/branch) stay ``False``.
+    backgroundable: bool = False
 
     @abstractmethod
     async def execute(self, **kwargs) -> ToolResult:

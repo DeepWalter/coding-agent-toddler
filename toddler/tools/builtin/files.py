@@ -117,6 +117,9 @@ class ReadFile(BaseTool):
 
     permission = Permission(ActionType.READ, RiskLevel.SAFE)
 
+    #: A read touches nothing; the loop may continue while it runs.
+    backgroundable = True
+
     async def execute(
         self,
         file_path: str,
@@ -231,10 +234,6 @@ class WriteFile(BaseTool):
     #: new target is classified safe per call in :meth:`get_permission`.
     permission = Permission(ActionType.WRITE, RiskLevel.MUTATING)
 
-    #: Synchronous and instant; concurrent background writes to the same
-    #: file would race without locking.
-    backgroundable = False
-
     def get_permission(self, **kwargs) -> Permission:
         """Creating a new file is safe; overwriting one is not.
 
@@ -340,10 +339,6 @@ class EditFile(BaseTool):
     path_params = ("file_path",)
 
     permission = Permission(ActionType.WRITE, RiskLevel.MUTATING)
-
-    #: Synchronous and instant; concurrent background edits to the same
-    #: file would race without locking.
-    backgroundable = False
 
     async def execute(
         self,

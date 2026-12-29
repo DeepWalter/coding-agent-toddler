@@ -144,6 +144,10 @@ class Shell(BaseTool):
     #: Static fallback: a safe execute (classification is done per-call).
     permission = Permission(ActionType.EXECUTE, RiskLevel.SAFE)
 
+    #: A running command may be detached; the loop collects its result
+    #: before the next request.
+    backgroundable = True
+
     def get_permission(self, **kwargs) -> Permission:
         command = str(kwargs.get("command", ""))
         if not command:

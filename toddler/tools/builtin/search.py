@@ -90,6 +90,9 @@ class Grep(BaseTool):
 
     permission = Permission(ActionType.READ, RiskLevel.SAFE)
 
+    #: A search touches nothing; the loop may continue while it runs.
+    backgroundable = True
+
     def get_scope_paths(self, **kwargs) -> list[Path]:
         """The searched directory — the working one when ``path`` is
         omitted, which is what ``execute`` reads."""
@@ -378,6 +381,9 @@ class Glob(BaseTool):
     path_params = ("path",)
 
     permission = Permission(ActionType.READ, RiskLevel.SAFE)
+
+    #: A search touches nothing; the loop may continue while it runs.
+    backgroundable = True
 
     def get_scope_paths(self, **kwargs) -> list[Path]:
         """The globbed directory — the working one when ``path`` is
