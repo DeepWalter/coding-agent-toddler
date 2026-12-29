@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncIterator
+from pathlib import Path
 
 from toddler.config.models import TurnConfig
 from toddler.llm import (
@@ -273,12 +274,17 @@ def ask_user_response(
 
 
 def pause_on_write(file_path: str, content: str = "hello") -> LLMResponse:
-    """A tool call against the real ``write_file`` tool.
+    """A tool call against the real ``write_file`` tool that will pause.
 
-    ``write_file`` is WRITE-permissioned, so under MANUAL mode (the
-    default) the loop pauses with an :class:`~toddler.agent.events.AgentPaused`
-    until the caller approves or denies.
+    Overwriting an existing file is a ``(WRITE, MUTATING)`` call, so under
+    MANUAL mode (the default) the loop pauses with an
+    :class:`~toddler.agent.events.AgentPaused` until the caller approves or
+    denies.  The target is created if it is not there yet: writing a *new*
+    file is classified SAFE and auto-approved, so it would not pause.
     """
+    path = Path(file_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.touch(exist_ok=True)
     return tool_use_response(
         "write_file",
         {"file_path": file_path, "content": content},

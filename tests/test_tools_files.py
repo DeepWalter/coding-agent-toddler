@@ -6,6 +6,7 @@ import stat
 
 from toddler.tools.builtin import files
 from toddler.tools.builtin.files import EditFile, WriteFile
+from toddler.tools.policy import ActionType, Permission, RiskLevel
 
 
 def _only_file(directory) -> list[str]:
@@ -88,3 +89,41 @@ async def test_failed_new_file_write_leaves_no_temp(tmp_path, monkeypatch):
     assert not result.success
     assert not path.exists()
     assert _only_file(tmp_path) == []
+
+
+# ---------------------------------------------------------------------------
+# WriteFile permission — creating is safe, overwriting is mutating
+# ---------------------------------------------------------------------------
+
+
+def _write_permission(file_path) -> Permission:
+    return WriteFile().get_permission(file_path=file_path, content="x")
+
+
+def test_write_permission_is_safe_for_a_new_file(tmp_path):
+    assert _write_permission(str(tmp_path / "new.txt")) == Permission(
+        ActionType.WRITE, RiskLevel.SAFE,
+    )
+
+
+def test_write_permission_is_mutating_for_an_existing_file(tmp_path):
+    path = tmp_path / "old.txt"
+    path.write_text("old\n", encoding="utf-8")
+    assert _write_permission(str(path)) == Permission(
+        ActionType.WRITE, RiskLevel.MUTATING,
+    )
+
+
+def test_write_permission_treats_a_dangling_symlink_as_existing(tmp_path):
+    link = tmp_path / "link"
+    link.symlink_to(tmp_path / "missing.txt")
+    assert _write_permission(str(link)) == Permission(
+        ActionType.WRITE, RiskLevel.MUTATING,
+    )
+
+
+def test_write_permission_keeps_the_fallback_for_an_unusable_path():
+    tool = WriteFile()
+    fallback = Permission(ActionType.WRITE, RiskLevel.MUTATING)
+    assert tool.get_permission(content="x") == fallback
+    assert tool.get_permission(file_path="", content="x") == fallback

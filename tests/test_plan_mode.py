@@ -1186,6 +1186,12 @@ class TestPermissionMode:
             ),
             (
                 PermissionMode.MANUAL,
+                Permission(ActionType.WRITE, RiskLevel.SAFE),
+                FileScope.WORKSPACE,
+                Decision.ALLOW,
+            ),
+            (
+                PermissionMode.MANUAL,
                 Permission(ActionType.WRITE, RiskLevel.MUTATING),
                 FileScope.WORKSPACE,
                 Decision.ASK,
@@ -1205,6 +1211,12 @@ class TestPermissionMode:
             (
                 PermissionMode.AUTO,
                 Permission(ActionType.READ, RiskLevel.SAFE),
+                FileScope.WORKSPACE,
+                Decision.ALLOW,
+            ),
+            (
+                PermissionMode.AUTO,
+                Permission(ActionType.WRITE, RiskLevel.SAFE),
                 FileScope.WORKSPACE,
                 Decision.ALLOW,
             ),
@@ -1236,7 +1248,7 @@ class TestPermissionMode:
             # new tool has to be given a pair the mode approves.
             (
                 PermissionMode.AUTO,
-                Permission(ActionType.WRITE, RiskLevel.SAFE),
+                Permission(ActionType.READ, RiskLevel.MUTATING),
                 FileScope.WORKSPACE,
                 Decision.ASK,
             ),
@@ -1268,6 +1280,12 @@ class TestPermissionMode:
             (
                 PermissionMode.AUTO,
                 Permission(ActionType.WRITE, RiskLevel.MUTATING),
+                FileScope.EXTERNAL,
+                Decision.ASK,
+            ),
+            (
+                PermissionMode.MANUAL,
+                Permission(ActionType.WRITE, RiskLevel.SAFE),
                 FileScope.EXTERNAL,
                 Decision.ASK,
             ),
@@ -1417,6 +1435,7 @@ class TestPermissionMode:
         [
             (Permission(ActionType.READ, RiskLevel.SAFE), False),
             (Permission(ActionType.READ, RiskLevel.DANGEROUS), False),
+            (Permission(ActionType.WRITE, RiskLevel.SAFE), False),
             (Permission(ActionType.WRITE, RiskLevel.MUTATING), True),
             (Permission(ActionType.WRITE, RiskLevel.DANGEROUS), True),
             (Permission(ActionType.EXECUTE, RiskLevel.SAFE), False),

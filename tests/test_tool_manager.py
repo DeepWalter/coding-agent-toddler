@@ -205,6 +205,61 @@ def test_a_write_is_allowed_under_auto_gating():
     assert decision.decision is Decision.ALLOW
 
 
+def _write_call(path) -> ToolCall:
+    return ToolCall(
+        tool_id="c1",
+        tool_name="write_file",
+        parameters={"file_path": str(path), "content": "x"},
+    )
+
+
+def _file_manager(workspace, restricted=()):
+    return ToolManager(
+        create_default_registry(),
+        scope_policy=FileScopePolicy(workspace, restricted),
+    )
+
+
+def test_creating_a_new_file_is_allowed_under_manual_gating(tmp_path):
+    decision = _file_manager(tmp_path).decision_for(
+        _write_call(tmp_path / "new.txt"), _state(),
+    )
+    assert decision.permission == Permission(
+        ActionType.WRITE, RiskLevel.SAFE,
+    )
+    assert decision.decision is Decision.ALLOW
+    # A new file replaces nothing, so there is nothing to checkpoint.
+    assert decision.mutating is False
+
+
+def test_overwriting_an_existing_file_asks_under_manual_gating(tmp_path):
+    existing = tmp_path / "old.txt"
+    existing.write_text("old\n", encoding="utf-8")
+    decision = _file_manager(tmp_path).decision_for(
+        _write_call(existing), _state(),
+    )
+    assert decision.permission == Permission(
+        ActionType.WRITE, RiskLevel.MUTATING,
+    )
+    assert decision.decision is Decision.ASK
+
+
+def test_creating_a_new_file_outside_the_workspace_still_asks(tmp_path):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    decision = _file_manager(workspace).decision_for(
+        _write_call(tmp_path / "outside.txt"), _state(),
+    )
+    assert decision.decision is Decision.ASK
+
+
+def test_creating_a_new_restricted_file_is_denied(tmp_path):
+    decision = _file_manager(tmp_path, (".env",)).decision_for(
+        _write_call(tmp_path / ".env"), _state(),
+    )
+    assert decision.decision is Decision.DENY
+
+
 def test_a_restricted_scope_is_denied(tmp_path):
     policy = FileScopePolicy(tmp_path, (".env",))
     manager = ToolManager(_registry(_RestrictedTool()), scope_policy=policy)

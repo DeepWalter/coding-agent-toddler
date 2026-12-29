@@ -15,6 +15,7 @@ from toddler.tools.policy import (
     Permission,
     RiskLevel,
     display_path,
+    expand_path,
 )
 from toddler.tools.registry import TOOL_CATALOG
 
@@ -194,7 +195,9 @@ class ReadFile(BaseTool):
 class WriteFile(BaseTool):
     """Write (create or overwrite) a file on disk.
 
-    Creates parent directories if they don't exist.
+    Creates parent directories if they don't exist.  Creating a new file
+    is classified ``SAFE`` — it replaces nothing — while overwriting an
+    existing one is ``MUTATING``.
     """
 
     name = "write_file"
@@ -224,11 +227,25 @@ class WriteFile(BaseTool):
     #: The file it writes is the whole of its reach — the gate places it.
     path_params = ("file_path",)
 
+    #: Static fallback: an existing target is a mutating overwrite.  A
+    #: new target is classified safe per call in :meth:`get_permission`.
     permission = Permission(ActionType.WRITE, RiskLevel.MUTATING)
 
     #: Synchronous and instant; concurrent background writes to the same
     #: file would race without locking.
     backgroundable = False
+
+    def get_permission(self, **kwargs) -> Permission:
+        """Creating a new file is safe; overwriting one is not.
+
+        A target already on disk — including a dangling symlink — is a
+        mutating overwrite.  An unusable path stays at the static
+        fallback so the call asks rather than slipping through.
+        """
+        path = expand_path(kwargs.get("file_path"))
+        if path is not None and not os.path.lexists(path):
+            return Permission(ActionType.WRITE, RiskLevel.SAFE)
+        return self.permission
 
     async def execute(
         self,

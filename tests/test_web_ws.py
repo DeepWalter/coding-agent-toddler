@@ -278,11 +278,10 @@ class TestTurnStream:
             with client.websocket_connect("/ws") as ws:
                 ws.receive_json()  # hello
                 ws.send_json({"cmd": "turn", "input": "write it"})
-                # The gate holds the call before it runs, so the card is
-                # told there is nothing to open yet — the file this write
-                # is about to create does not exist.
+                # The gate holds the call before it runs — an overwrite
+                # pauses — and the file it names is already on disk.
                 start = _wait_for(ws, "tool_call_start")
-                assert start["path_is_file"] is False
+                assert start["path_is_file"] is True
                 _wait_for(ws, "agent_paused")
                 ws.send_json({
                     "cmd": "answer_tool", "tool_id": "call_write",

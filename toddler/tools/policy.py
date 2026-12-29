@@ -56,9 +56,10 @@ class ActionType(Enum):
 class RiskLevel(IntEnum):
     """How risky a call is — ordered from least to most.
 
-    The values are ranks, so comparison and ``max`` pick the stricter
-    level; only their order is meaningful.  ``SAFE`` reads; ``MUTATING``
-    changes workspace state; ``DANGEROUS`` always needs confirmation;
+    The values are ranks, so comparison and ``max`` pick the stricter level;
+    only their order is meaningful. ``SAFE`` is auto-approved: reads and calls
+    that replace nothing, such as creating a new file; ``MUTATING`` changes
+    existing workspace state; ``DANGEROUS`` always needs confirmation;
     ``FORBIDDEN`` is refused outright with no prompt.
     """
 
@@ -83,20 +84,21 @@ class Permission:
 
     @property
     def is_mutating(self) -> bool:
-        """Whether a call of this permission changes state.
+        """Whether a call of this permission mutates existing state.
+
+        The question the executor checkpoints and the lock table guards:
+        a write or an execute mutates once its own risk is past ``SAFE``
+        — overwriting a file, a mutating shell command, or a dangerous
+        command (checkpointed conservatively).  Creating a new file
+        replaces nothing, and a read or an interaction leaves nothing to
+        undo.  A forbidden call never runs at all, so it is not counted.
 
         Read from the inherent permission alone: a scope elevation raises
-        how the gate treats a call, not what the call does.  A write
-        always mutates; an execute mutates once its own risk is past
-        ``SAFE`` (a dangerous shell command is conservatively
-        checkpointed); a read and an interaction leave nothing to undo.
-        A forbidden call never runs at all, so it is not counted.
+        how the gate treats a call, not what the call does.
         """
         if self.risk is RiskLevel.FORBIDDEN:
             return False
-        if self.action is ActionType.WRITE:
-            return True
-        if self.action is ActionType.EXECUTE:
+        if self.action in (ActionType.WRITE, ActionType.EXECUTE):
             return self.risk >= RiskLevel.MUTATING
         return False
 
@@ -123,17 +125,17 @@ class PermissionMode(Enum):
     file scope has raised the risk — and auto-approves only the pairs it
     lists.
 
-    ``MANUAL`` (the default) auto-approves ``(READ, SAFE)`` and
-    ``(EXECUTE, SAFE)`` and asks for everything else: writes, mutating
-    commands, and ``DANGEROUS`` calls.  ``AUTO`` additionally
-    auto-approves ``(WRITE, MUTATING)`` and ``(EXECUTE, MUTATING)``,
-    leaving ``DANGEROUS`` to confirm.  Both apply to workspace files
-    alone — the scope raises the risk before the mode sees it (external
-    to ``DANGEROUS``, restricted to ``FORBIDDEN``), so a call that
-    reaches outside asks, whatever the mode.  An ``INTERACT`` call asks
-    in both modes: the pause is input, not a risk decision.  A
-    ``FORBIDDEN`` call is refused outright in both modes, whatever its
-    scope — it is banned, not a question.
+    ``MANUAL`` (the default) auto-approves ``(READ, SAFE)``,
+    ``(WRITE, SAFE)`` and ``(EXECUTE, SAFE)`` and asks for everything
+    else: mutating writes, mutating commands, and ``DANGEROUS`` calls.
+    ``AUTO`` additionally auto-approves ``(WRITE, MUTATING)`` and
+    ``(EXECUTE, MUTATING)``, leaving ``DANGEROUS`` to confirm.  Both
+    apply to workspace files alone — the scope raises the risk before the
+    mode sees it (external to ``DANGEROUS``, restricted to
+    ``FORBIDDEN``), so a call that reaches outside asks, whatever the
+    mode.  An ``INTERACT`` call asks in both modes: the pause is input,
+    not a risk decision.  A ``FORBIDDEN`` call is refused outright in
+    both modes, whatever its scope — it is banned, not a question.
     """
 
     MANUAL = "manual"
@@ -397,6 +399,7 @@ _SCOPE_FLOOR: dict[FileScope, RiskLevel] = {
 #: Anything not listed asks; ``FORBIDDEN`` is denied before the table.
 _SAFE_PERMISSIONS: frozenset[Permission] = frozenset({
     Permission(ActionType.READ, RiskLevel.SAFE),
+    Permission(ActionType.WRITE, RiskLevel.SAFE),
     Permission(ActionType.EXECUTE, RiskLevel.SAFE),
 })
 _AUTO_APPROVED: dict[PermissionMode, frozenset[Permission]] = {
