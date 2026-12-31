@@ -36,17 +36,26 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 from enum import Enum
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from toddler.tools.base import AgentMode, BaseTool, ToolCall, ToolResult
+from toddler.tools.base import (
+    AgentMode,
+    BaseTool,
+    CallAnalysis,
+    ToolCall,
+    ToolResult,
+)
 from toddler.tools.builtin import (
     ENTER_PLAN_MODE_NAME,
     PROPOSE_PLAN_NAME,
     TODO_TOOL_NAME,
 )
 from toddler.tools.executor import CheckpointCallback, ToolExecutor
-from toddler.tools.locks import PathLockTable, resolve_lock_paths
+from toddler.tools.locks import (
+    LockRequest,
+    PathLockTable,
+    resolve_lock_request,
+)
 from toddler.tools.pause import PendingApproval
 from toddler.tools.policy import (
     Decision,
@@ -102,15 +111,18 @@ class CallEffect(Enum):
 class ToolDecision:
     """The gate's answer for one call: what it does, and what was decided.
 
-    The inherent permission rides with the decision because the executor
-    orders its checkpoint by it — one classification per call, and the
-    pause and the execution cannot disagree about what was asked.  It is
-    the tool's own answer, before the scope raised its risk: elevation
+    The preparation's :class:`CallAnalysis` rides with the decision: the
+    inherent permission orders the checkpoint, the reach feeds the lock
+    table and the refusal message, and the forbidden reason names a
+    banned construct — one classification per call, and the pause and
+    the execution cannot disagree about what was asked.  The permission
+    is the tool's own answer, before the scope raised its risk: elevation
     changes what the gate does with the call, not whether it mutates.
     """
 
     permission: Permission | None   # None: the classification raised
     decision: Decision
+    analysis: CallAnalysis | None = None
 
     @property
     def mutating(self) -> bool:
@@ -344,34 +356,35 @@ class ToolManager:
     ) -> ToolDecision:
         """Classify *call* and consult the gate with *state*'s mode.
 
-        The tool answers for its own call — its inherent permission (action
-        and risk), and the paths it would touch — and the permission
-        manager places those paths against the session's workspace and
-        restricted list, raises the risk to the floor the scope demands,
-        and consults the mode.  Unknown tool -> ``Decision.ALLOW`` (the
-        executor owns the "Unknown tool" path).  A classification failure
-        logs and asks; ``permission=None`` makes it checkpoint as
-        mutating.  The permission policy is stateless about the mode —
-        the live mode rides in from the state on every decision.
+        The tool answers for its own call once, through
+        :meth:`~toddler.tools.base.BaseTool.analyze_call` — its inherent
+        permission, its path reach, and any ban reason — and the
+        permission manager places that reach against the session's
+        workspace and restricted list, raises the risk to the floor the
+        scope demands, and consults the mode.  Unknown tool ->
+        ``Decision.ALLOW`` (the executor owns the "Unknown tool" path).
+        A classification failure logs and asks; ``permission=None``
+        makes it checkpoint as mutating.  The permission policy is
+        stateless about the mode — the live mode rides in from the state
+        on every decision.
         """
         tool = self._registry.get(call.tool_name)
         if tool is None:
             return ToolDecision(None, Decision.ALLOW)   # the executor errors
         try:
-            perm = tool.get_permission(**call.parameters)
-            scope = self._permission_manager.classify(
-                tool.get_scope_paths(**call.parameters)
-            )
+            analysis = tool.analyze_call(**call.parameters)
+            scope = self._permission_manager.classify_reach(analysis.reach)
         except Exception:
             logger.exception(
                 "Could not classify %s — asking", call.tool_name,
             )
             return ToolDecision(None, Decision.ASK)
         return ToolDecision(
-            perm,
+            analysis.permission,
             self._permission_manager.decide(
-                perm, scope, state.permission_mode,
+                analysis.permission, scope, state.permission_mode,
             ),
+            analysis=analysis,
         )
 
     # ------------------------------------------------------------------
@@ -412,8 +425,8 @@ class ToolManager:
 
         The decision is reached once here and carried on the prepared
         call, so the pause and the execution can never disagree about
-        what was asked — and the inherent permission rides with it, so
-        the executor never classifies the call a second time.
+        what was asked — and the call's analysis rides with it, so the
+        executor never classifies the call a second time.
         """
         reason = self.unavailable_reason(call.tool_name, state)
         if reason is not None:
@@ -589,27 +602,38 @@ class ToolManager:
     # Execution
     # ------------------------------------------------------------------
 
-    def _lock_paths_for(
-        self, call: ToolCall,
-    ) -> tuple[Path, ...] | None:
-        """The lock keys for *call*.
+    def _lock_request_for(
+        self, call: ToolCall, decision: ToolDecision,
+    ) -> LockRequest:
+        """The lock request for *call*, from its prepared analysis.
 
-        Empty tuple means no lock; ``None`` means exclusive reach.
+        Falls back to analyzing a call whose decision was built by hand
+        without one.  An unknown tool or an empty reach reserves
+        nothing; a failure to place the reach serializes exclusively.
         """
         tool = self._registry.get(call.tool_name)
         if tool is None:
-            return ()
+            return LockRequest()
+        analysis = decision.analysis
+        if analysis is None:
+            try:
+                analysis = tool.analyze_call(**call.parameters)
+            except Exception:
+                logger.exception(
+                    "Could not resolve lock reach for %s — serializing",
+                    call.tool_name,
+                )
+                return LockRequest(exclusive=True)
         try:
-            paths = tool.get_lock_paths(**call.parameters)
+            return resolve_lock_request(
+                analysis.permission, analysis.reach,
+            )
         except Exception:
             logger.exception(
-                "Could not resolve lock paths for %s — serializing",
+                "Could not resolve lock reach for %s — serializing",
                 call.tool_name,
             )
-            return None
-        if paths is None:
-            return None
-        return resolve_lock_paths(paths)
+            return LockRequest(exclusive=True)
 
     async def execute(
         self,
@@ -627,17 +651,19 @@ class ToolManager:
         *extra_params* for a paused ask-user call.  An unknown tool is
         answered by the executor's "Unknown tool" result.
 
-        A mutating call holds path locks across the checkpoint and the tool
-        body.  Its targets come from :meth:`~toddler.tools.base.BaseTool.
-        get_lock_paths`; overlapping calls wait for the earlier one to
-        finish.  Unresolvable or absent paths take an exclusive lock so the
-        call serializes with every other mutation.  Non-mutating calls never
-        lock.
+        A call holds path reservations across the checkpoint and the tool
+        body, built from the preparation's analysis: read reservations
+        share with reads and exclude writers, write reservations exclude
+        both.  Overlapping calls wait for the earlier one to finish; an
+        unresolved read takes a global read barrier and an unresolved or
+        unplaceable write serializes exclusively.
 
         Every call also receives ``agent_state=state`` — the same
         mutable object the loop holds, so a mode or todo change is
         visible to the next call.  Tools that do not act on the agent
-        state ignore the keyword.
+        state ignore the keyword.  A tool that opts in
+        (:attr:`~toddler.tools.base.BaseTool.accepts_call_analysis`)
+        also receives the prepared ``call_analysis``.
         """
         reason = self.unavailable_reason(call.tool_name, state)
         if reason is not None:
@@ -650,8 +676,15 @@ class ToolManager:
             )
         injected = dict(extra_params or {})
         injected["agent_state"] = state
-        lock_paths = self._lock_paths_for(call)
-        async with self._path_locks.acquire(lock_paths):
+        tool = self._registry.get(call.tool_name)
+        if (
+            tool is not None
+            and tool.accepts_call_analysis
+            and decision.analysis is not None
+        ):
+            injected["call_analysis"] = decision.analysis
+        request = self._lock_request_for(call, decision)
+        async with self._path_locks.acquire(request):
             return await self._executor.execute(
                 call,
                 mutating=decision.mutating,
@@ -715,6 +748,7 @@ class ToolManager:
                     tool,
                     call.parameters,
                     permission=decision.permission,
+                    analysis=decision.analysis,
                 ),
             ), CallEffect.CONTINUE
 

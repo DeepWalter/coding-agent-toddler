@@ -10,7 +10,13 @@ policy, never by adding or removing tools, so the serialized tool list stays
 stable for the provider's prefix cache.
 """
 
-from toddler.tools.base import AgentMode, BaseTool, ToolCall, ToolResult
+from toddler.tools.base import (
+    AgentMode,
+    BaseTool,
+    CallAnalysis,
+    ToolCall,
+    ToolResult,
+)
 from toddler.tools.builtin import load_builtin_tools
 from toddler.tools.executor import (
     CheckpointCallback,
@@ -47,12 +53,15 @@ from toddler.tools.prompts import (
     QuestionValidationError,
     ToolCallPrompt,
 )
+from toddler.tools.reach import PathReach
 from toddler.tools.registry import TOOL_CATALOG, ToolRegistry
 
 __all__ = [
     # Base
     "AgentMode",
     "BaseTool",
+    "CallAnalysis",
+    "PathReach",
     "ToolCallPrompt",
     "ChoiceLevel",
     "ChoiceType",

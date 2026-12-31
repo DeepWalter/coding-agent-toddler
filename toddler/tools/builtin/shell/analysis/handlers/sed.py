@@ -524,7 +524,7 @@ def _handle_sed(
 
     for script in inline_scripts:
         if script.dynamic:
-            effect.paths.append(script)
+            effect.read_paths.append(script)
             _sed_incomplete(
                 effect, "dynamic sed script", dangerous=True,
             )
@@ -537,7 +537,7 @@ def _handle_sed(
         _apply_sed_report(effect, _scan_sed_script(script.text))
 
     for script_file in script_files:
-        effect.paths.append(script_file)
+        effect.read_paths.append(script_file)
         if script_file.dynamic:
             _sed_incomplete(
                 effect, "dynamic sed script file", dangerous=True,
@@ -564,8 +564,8 @@ def _handle_sed(
             continue
         _apply_sed_report(effect, _scan_sed_script(source))
 
-    effect.paths.extend(operands)
     if in_place:
+        effect.write_paths.extend(operands)
         effect.mutating = True
         if not operands:
             _sed_incomplete(effect, "missing sed input file")
@@ -582,13 +582,15 @@ def _handle_sed(
                         or not operand.text
                     ):
                         continue
-                    effect.paths.append(
+                    effect.write_paths.append(
                         Word(
                             text=operand.text + suffix,
                             raw=operand.raw + suffix,
                             quoted=operand.quoted,
                         )
                     )
+    else:
+        effect.read_paths.extend(operands)
     return effect
 
 
@@ -646,9 +648,9 @@ def _apply_sed_report(
     effect: Effect, report: _SedScriptReport,
 ) -> None:
     for name in report.read_files:
-        effect.paths.append(sed_literal_word(name))
+        effect.read_paths.append(sed_literal_word(name))
     for name in report.write_files:
-        effect.paths.append(sed_literal_word(name))
+        effect.write_paths.append(sed_literal_word(name))
         effect.mutating = True
     if not report.complete:
         _sed_incomplete(

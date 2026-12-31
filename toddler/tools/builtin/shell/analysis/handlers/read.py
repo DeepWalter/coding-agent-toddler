@@ -43,8 +43,8 @@ def _read_simple(
         effect.reason = "unknown option"
     for name, word in values:
         if name in path_value_options:
-            effect.paths.append(word)
-    effect.paths.extend(operands_without_stdin(operands))
+            effect.read_paths.append(word)
+    effect.read_paths.extend(operands_without_stdin(operands))
     return effect
 
 
@@ -110,8 +110,8 @@ def _handle_ls(
             "--time", "--color", "--block-size", "--hide",
         },
     )
-    if effect.complete and not effect.paths:
-        effect.paths.append(Word(text=".", raw=".", quoted=True))
+    if effect.complete and not effect.read_paths:
+        effect.read_paths.append(Word(text=".", raw=".", quoted=True))
     return effect
 
 
@@ -166,13 +166,13 @@ def _handle_grep(
             pattern_supplied = True
         elif name in ("-f", "--file"):
             pattern_supplied = True
-            effect.paths.append(value)
+            effect.read_paths.append(value)
     if not pattern_supplied and operands:
         operands = operands[1:]
     operands = operands_without_stdin(operands)
-    effect.paths.extend(operands)
+    effect.read_paths.extend(operands)
     if recursive and not operands:
-        effect.paths.append(Word(text=".", raw=".", quoted=True))
+        effect.read_paths.append(Word(text=".", raw=".", quoted=True))
     return effect
 
 
@@ -201,7 +201,6 @@ def _handle_find(
         index += 1
     if not roots:
         roots = [Word(text=".", raw=".", quoted=True)]
-    effect.paths.extend(roots)
 
     read_with_value = {
         "-name", "-iname", "-path", "-ipath", "-regex", "-iregex",
@@ -249,6 +248,13 @@ def _handle_find(
             index += 1
             continue
         index += 1
+    # ``find`` reads under its roots, except when a mutating action
+    # (``-delete``, ``-exec``) may rewrite them; then the roots are
+    # write-locked conservatively.
+    if effect.mutating:
+        effect.write_paths.extend(roots)
+    else:
+        effect.read_paths.extend(roots)
     return effect
 
 

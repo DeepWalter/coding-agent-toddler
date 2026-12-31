@@ -166,11 +166,12 @@ class TestShellTool:
 
     def test_permission_comes_from_the_command(self):
         tool = Shell()
-        assert tool.get_permission(command="ls -la") == Permission(ActionType.EXECUTE, RiskLevel.SAFE)
-        assert (
-            tool.get_permission(command="ls && rm -rf /tmp/x")
-            == Permission(ActionType.EXECUTE, RiskLevel.DANGEROUS)
+        assert tool.analyze_call(command="ls -la").permission == Permission(
+            ActionType.EXECUTE, RiskLevel.SAFE,
         )
+        assert tool.analyze_call(
+            command="ls && rm -rf /tmp/x",
+        ).permission == Permission(ActionType.EXECUTE, RiskLevel.DANGEROUS)
 
     async def test_a_multi_line_command_runs_every_line(self):
         """Newlines are a script, not a rejection: the whole string goes
@@ -258,10 +259,13 @@ class TestForbiddenCommands:
         assert decision is Decision.DENY
 
     def test_blocked_message_names_the_banned_construct(self):
+        tool = Shell()
+        params = {"command": "sleep 5 &"}
         message = PermissionManager().blocked_message(
-            Shell(),
-            {"command": "sleep 5 &"},
+            tool,
+            params,
             permission=Permission(ActionType.EXECUTE, RiskLevel.FORBIDDEN),
+            analysis=tool.analyze_call(**params),
         )
 
         assert "Blocked" in message

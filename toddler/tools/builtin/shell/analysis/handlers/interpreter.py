@@ -23,7 +23,7 @@ def _handle_interpreter(
     effect.reason = "interpreter execution"
     for word in words:
         if word.dynamic or looks_like_path(word, ctx.cwd):
-            effect.paths.append(word)
+            effect.write_paths.append(word)
     return effect
 
 

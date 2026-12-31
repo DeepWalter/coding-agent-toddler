@@ -75,7 +75,7 @@ class _WriteTool(_EchoTool):
 class _UnclassifiableTool(_EchoTool):
     name = "unclassifiable"
 
-    def get_permission(self, **kwargs) -> Permission:
+    def analyze_call(self, **kwargs):
         raise ValueError(f"cannot classify {kwargs!r}")
 
 
@@ -785,3 +785,33 @@ async def test_a_declined_question_pause_keeps_the_questions():
     assert result.metadata["declined"] is True
     assert result.metadata["questions"] == [question.to_dict()]
     assert tool.ran is False
+
+class _CountingTool(_EchoTool):
+    name = "counting"
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.analyses = 0
+
+    def analyze_call(self, **kwargs):
+        self.analyses += 1
+        return super().analyze_call(**kwargs)
+
+
+@pytest.mark.asyncio
+async def test_prepare_and_finish_analyze_the_call_once():
+    tool = _CountingTool()
+    manager = ToolManager(_registry(tool))
+    state = _state()
+    call = ToolCall(
+        tool_id="c1",
+        tool_name=tool.name,
+        parameters={"message": "hi"},
+    )
+    prepared = manager.prepare_call(call, state)
+    assert isinstance(prepared, DirectCall)
+    assert prepared.decision.analysis is not None
+    result, _ = await manager.finish_call(prepared, state=state)
+    assert result.success
+    assert tool.analyses == 1
+

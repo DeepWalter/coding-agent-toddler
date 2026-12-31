@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 
+from toddler.tools.builtin._names import EXPANSION_MARK
 from toddler.tools.policy import ActionType, Permission, RiskLevel
 from toddler.tools.prompts import (
     ALLOW_CALL_TITLE,
@@ -15,6 +16,7 @@ from toddler.tools.prompts import (
     PromptChoices,
     ToolCallPrompt,
 )
+from toddler.tools.reach import PathReach
 from toddler.tools.utils import display_path, expand_path
 
 # ---------------------------------------------------------------------------
@@ -127,7 +129,7 @@ def execution_params(params: dict) -> dict:
 
     A tool's ``execute`` takes its own arguments only.  The copy matters:
     ``call.parameters`` is the same object the tool-call events, the
-    persisted transcript, and ``get_permission`` read, so the param must
+    persisted transcript, and ``analyze_call`` read, so the param must
     survive in it.
     """
     return {
@@ -164,6 +166,21 @@ class ToolResult:
     checkpoint_id: str | None = None   # set when a checkpoint was created
     error: str | None = None
     metadata: dict = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class CallAnalysis:
+    """What a tool knows about one call before it runs.
+
+    The single answer the gate, the lock table, and the refusal message
+    read: the inherent permission, the path reach, and the sentence that
+    explains an inherent ban, if the call has one.  Built once per call
+    by :meth:`BaseTool.analyze_call`.
+    """
+
+    permission: Permission
+    reach: PathReach = field(default_factory=PathReach)
+    forbidden_reason: str | None = None
 
 
 def _no_turn_state(tool_name: str) -> ToolResult:
@@ -208,7 +225,7 @@ class BaseTool(ABC):
     * ``require_description_parameter`` (default: True)
 
     A tool that touches files declares them in ``path_params`` (or overrides
-    ``get_scope_paths``) so the gate can place the call.
+    ``analyze_call``) so the gate can place the call.
     """
 
     name: str
@@ -238,16 +255,24 @@ class BaseTool(ABC):
     visible: bool = True
 
     #: Parameters naming a file or directory the call touches, for
-    #: :meth:`get_scope_paths`.  A tool whose paths sit in arguments of
+    #: :meth:`analyze_call`.  A tool whose paths sit in arguments of
     #: another shape — ``Shell``, reading them out of its command string
     #: — overrides that method instead of declaring these.
     path_params: tuple[str, ...] = ()
 
     #: The inherent permission this tool's calls need — a ``SAFE`` read
     #: unless the tool does more.  A tool that classifies per call
-    #: (``Shell``, reading the command string) overrides
-    #: :meth:`get_permission` instead.
+    #: (``Shell``, reading the command string, or ``WriteFile``,
+    #: checking whether the target is new) overrides
+    #: :meth:`analyze_call` instead.
     permission: Permission = Permission(ActionType.READ, RiskLevel.SAFE)
+
+    #: Whether :meth:`execute` accepts the prepared :class:`CallAnalysis`
+    #: as a private ``call_analysis`` keyword injected by the manager.  A
+    #: tool whose execution order depends on its own analysis — ``Shell``
+    #: refusing a banned construct without re-parsing — opts in; it is
+    #: never a model argument and never appears in the schema.
+    accepts_call_analysis: bool = False
 
     #: Whether a running call may be moved to the background while it
     #: executes, letting the loop continue with the next call in the same
@@ -283,86 +308,72 @@ class BaseTool(ABC):
         tool applies it to the agent state as part of the same
         execution.  It is not a model argument and never appears in the
         schema or the stored call.
+
+        A tool that sets :attr:`accepts_call_analysis` receives the
+        prepared :class:`CallAnalysis` as a keyword-only
+        ``call_analysis: CallAnalysis | None = None``.  It is injected
+        from :class:`~toddler.tools.manager.ToolDecision`, so the tool
+        does not parse the call a second time; a direct call without one
+        falls back to analyzing on its own.
         """
         ...
 
     # ------------------------------------------------------------------
-    # Permission
+    # Analysis
     # ------------------------------------------------------------------
 
-    def get_permission(self, **kwargs) -> Permission:  # noqa: ARG002
-        """Resolve the inherent permission for a specific invocation.
+    def analyze_call(self, **kwargs) -> CallAnalysis:
+        """Classify one invocation: permission, path reach, ban reason.
 
-        The answer pairs the call's :class:`~toddler.tools.policy.ActionType`
-        with the :class:`~toddler.tools.policy.RiskLevel` it carries.  Most
-        tools answer with their static ``permission`` attribute, but
-        tools like ``Shell`` that need to inspect the parameters (e.g.
-        the command string) can override this method to classify per
-        call.  How far the call reaches — its file scope — is not the
-        tool's to declare: the permission manager places it and elevates
-        the risk.
-
-        The loop's gate always calls this method (not the attribute
-        directly) so that dynamic classification works transparently.
+        The single answer the gate and the lock table read — computed
+        once per call, when it is prepared.  Default: the static
+        :attr:`permission` and the paths named by :attr:`path_params` —
+        a ``WRITE`` action writes them and any other action reads them.
+        A spelling still carrying a shell expansion is not a path anyone
+        can place and is reported unresolved on its side; unusable input
+        is skipped, as a classifier must not raise on model-authored
+        arguments.  A tool that classifies per call overrides this.
         """
-        return self.permission
+        return CallAnalysis(
+            permission=self.permission,
+            reach=self._reach_for_permission(self.permission, kwargs),
+        )
 
-    def forbidden_reason(self, **kwargs) -> str | None:  # noqa: ARG002
-        """Why this call is refused outright, or ``None`` if it is not.
+    def _reach_for_permission(
+        self, permission: Permission, kwargs: dict,
+    ) -> PathReach:
+        """The default reach for *kwargs* under *permission*.
 
-        A call is refused outright when its inherent risk is
-        :attr:`~toddler.tools.policy.RiskLevel.FORBIDDEN`; the permission
-        manager turns that risk into
-        :attr:`~toddler.tools.policy.Decision.DENY` and asks this for the
-        sentence that tells the model what was banned.  Most tools have
-        no forbidden form and keep the default; tools that classify per
-        call (``Shell``) read it out of the same analysis that produced
-        the risk.
+        ``path_params`` are placed on the write side for a ``WRITE``
+        action and the read side otherwise; a value carrying the shell
+        expansion mark goes to that side's unresolved tokens instead.
         """
-        return None
-
-    # ------------------------------------------------------------------
-    # File paths
-    # ------------------------------------------------------------------
-
-    def get_scope_paths(self, **kwargs) -> list[Path]:
-        """The paths this invocation would touch.
-
-        Default: whatever :attr:`path_params` names.  Overridden where
-        the paths are not plain parameters — ``Shell`` reads them out of
-        the command string — because only the tool knows what base its
-        arguments resolve against.
-
-        The paths are named as they were given, not resolved: the
-        permission manager places them against the session's workspace
-        and restricted list, and a refusal reads better when it names the
-        path the caller used than the one the filesystem knows it by.
-
-        For a mutating call these paths are also the default mutation-lock
-        targets: the tool manager resolves them and serializes calls whose
-        paths overlap.  A path covers its subtree, so a tool whose reach is a
-        tree (a git repository, a shell working directory) reports the
-        directory itself.
-        """
-        paths: list[Path] = []
+        reading = permission.action is not ActionType.WRITE
+        read: list[Path] = []
+        write: list[Path] = []
+        unresolved_read: list[str] = []
+        unresolved_write: list[str] = []
         for name in self.path_params:
-            path = expand_path(kwargs.get(name))
-            if path is not None:
-                paths.append(path)
-        return paths
-
-    def get_lock_paths(self, **kwargs) -> list[Path] | None:
-        """The paths a call reserves in the lock table.
-
-        Empty list means no lock is needed (a non-mutating call); ``None``
-        means unknown reach, which reserves exclusively.  A mutating call
-        with concrete scope paths returns them.  A tool with a richer
-        analysis (``Shell``) overrides this for complete/incomplete reach.
-        """
-        if not self.get_permission(**kwargs).is_mutating:
-            return []
-        paths = self.get_scope_paths(**kwargs)
-        return paths or None
+            raw = kwargs.get(name)
+            path = expand_path(raw)
+            if path is None:
+                continue
+            if EXPANSION_MARK in str(raw):
+                if reading:
+                    unresolved_read.append(str(raw))
+                else:
+                    unresolved_write.append(str(raw))
+                continue
+            if reading:
+                read.append(path)
+            else:
+                write.append(path)
+        return PathReach(
+            read=tuple(read),
+            write=tuple(write),
+            unresolved_read=tuple(unresolved_read),
+            unresolved_write=tuple(unresolved_write),
+        )
 
     # ------------------------------------------------------------------
     # Serialisation

@@ -259,27 +259,31 @@ class TestToolScope:
     def test_declared_paths_are_placed(self, manager, workspace):
         tool = ProbeTool()
         assert (
-            manager.classify(
-                tool.get_scope_paths(file_path=str(workspace / ".env"))
+            manager.classify_reach(
+                tool.analyze_call(
+                    file_path=str(workspace / ".env"),
+                ).reach
             )
             is FileScope.RESTRICTED
         )
         assert (
-            manager.classify(
-                tool.get_scope_paths(
-                    file_path=str(workspace / "pkg" / "mod.py")
-                )
+            manager.classify_reach(
+                tool.analyze_call(
+                    file_path=str(workspace / "pkg" / "mod.py"),
+                ).reach
             )
             is FileScope.WORKSPACE
         )
         assert (
-            manager.classify(tool.get_scope_paths(file_path="/etc/hosts"))
+            manager.classify_reach(
+                tool.analyze_call(file_path="/etc/hosts").reach
+            )
             is FileScope.EXTERNAL
         )
 
     def test_a_tool_that_names_no_file_is_the_workspace(self, manager):
         assert (
-            manager.classify(ProbeTool().get_scope_paths())
+            manager.classify_reach(ProbeTool().analyze_call().reach)
             is FileScope.WORKSPACE
         )
 
@@ -290,8 +294,8 @@ class TestToolScope:
         still answers; the answer is just about wherever the process is."""
         monkeypatch.chdir(workspace)
         manager = PermissionManager()
-        paths = ProbeTool().get_scope_paths(file_path=".env")
-        assert manager.classify(paths) is FileScope.RESTRICTED
+        reach = ProbeTool().analyze_call(file_path=".env").reach
+        assert manager.classify_reach(reach) is FileScope.RESTRICTED
 
 
 class TestRestrictedPathsConfig:

@@ -124,19 +124,24 @@ def _handle_git(
         subcommand = subcommand_word.text
         rest = words[index + 1:]
 
+    scope_paths: list[Path] = []
     if base is None:
         effect.complete = False
         effect.reason = "unresolvable git cwd"
     else:
         scope_paths = [base, *git_dirs, *work_trees]
+
+    def _record_scope_paths() -> None:
+        target = effect.write_paths if effect.mutating else effect.read_paths
         for path in scope_paths:
-            effect.paths.append(
+            target.append(
                 Word(text=str(path), raw=str(path), quoted=True),
             )
 
     if not subcommand:
         if ctx.cwd is None:
             effect.complete = False
+        _record_scope_paths()
         return effect
 
     rest_texts = [word.raw if word.dynamic else word.text for word in rest]
@@ -169,6 +174,7 @@ def _handle_git(
         effect.reason = f"unsupported git subcommand {subcommand}"
         effect.mutating = True
         effect.mutating_known = True
+    _record_scope_paths()
     return effect
 
 

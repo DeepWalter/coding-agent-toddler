@@ -8,11 +8,17 @@ from pathlib import Path
 import pytest
 
 from toddler.agent.state import AgentState
-from toddler.tools.base import BaseTool, ToolCall, ToolResult
+from toddler.tools.base import BaseTool, CallAnalysis, ToolCall, ToolResult
+from toddler.tools.builtin.files import WriteFile
 from toddler.tools.builtin.shell import Shell
-from toddler.tools.locks import PathLockTable, resolve_lock_paths
+from toddler.tools.locks import (
+    LockRequest,
+    PathLockTable,
+    resolve_lock_request,
+)
 from toddler.tools.manager import ToolDecision, ToolManager
 from toddler.tools.policy import ActionType, Decision, Permission, RiskLevel
+from toddler.tools.reach import PathReach
 from toddler.tools.registry import ToolRegistry
 
 # ---------------------------------------------------------------------------
@@ -22,15 +28,23 @@ from toddler.tools.registry import ToolRegistry
 
 async def _hold(
     table: PathLockTable,
-    paths: list[Path] | None,
+    request: LockRequest | list[Path] | None,
     label: str,
     log: list[str],
     *,
     entered: asyncio.Event | None = None,
     release: asyncio.Event | None = None,
 ) -> None:
-    """Reserve *paths*, logging enter/exit around an optional gate."""
-    async with table.acquire(paths):
+    """Reserve *request*, logging enter/exit around an optional gate.
+
+    A raw path list reserves its paths as writes; ``None`` reserves
+    exclusively.
+    """
+    if request is None:
+        request = LockRequest(exclusive=True)
+    elif not isinstance(request, LockRequest):
+        request = LockRequest(writes=tuple(request))
+    async with table.acquire(request):
         log.append(f"enter:{label}")
         if entered is not None:
             entered.set()
@@ -39,19 +53,37 @@ async def _hold(
         log.append(f"exit:{label}")
 
 
-def test_resolve_lock_paths_canonicalizes_aliases(tmp_path, monkeypatch):
+def test_resolve_lock_request_canonicalizes_aliases(tmp_path, monkeypatch):
     target = tmp_path / "real.txt"
     target.write_text("x", encoding="utf-8")
     link = tmp_path / "link.txt"
     link.symlink_to(target)
     monkeypatch.chdir(tmp_path)
+    write = Permission(ActionType.WRITE, RiskLevel.MUTATING)
+    read = Permission(ActionType.READ, RiskLevel.SAFE)
 
-    assert resolve_lock_paths([target]) == (target.resolve(),)
-    assert resolve_lock_paths([link]) == (target.resolve(),)
-    assert resolve_lock_paths(["real.txt"]) == (target.resolve(),)
-    assert resolve_lock_paths([]) == ()
-    assert resolve_lock_paths(["$FILE", target]) is None
-    assert resolve_lock_paths(["~nosuchuser/file"]) is None
+    request = resolve_lock_request(write, PathReach(write=(target,)))
+    assert request.writes == (target.resolve(),)
+    request = resolve_lock_request(write, PathReach(write=(link,)))
+    assert request.writes == (target.resolve(),)
+    request = resolve_lock_request(write, PathReach(write=(Path("real.txt"),)))
+    assert request.writes == (target.resolve(),)
+
+    assert resolve_lock_request(read, PathReach()).empty
+
+    dynamic = resolve_lock_request(
+        write, PathReach(unresolved_write=("$FILE",)),
+    )
+    assert dynamic.exclusive is True
+    unplaceable = resolve_lock_request(
+        write, PathReach(write=(Path("~nosuchuser/file"),)),
+    )
+    assert unplaceable.exclusive is True
+    read_dynamic = resolve_lock_request(
+        read, PathReach(unresolved_read=("$FILE",)),
+    )
+    assert read_dynamic.read_any is True
+    assert read_dynamic.exclusive is False
 
 
 @pytest.mark.asyncio
@@ -268,7 +300,7 @@ async def test_table_holder_exception_releases(tmp_path):
     path = (tmp_path / "a.txt").resolve()
 
     async def failing() -> None:
-        async with table.acquire([path]):
+        async with table.acquire(LockRequest(writes=(path,))):
             raise RuntimeError("boom")
 
     with pytest.raises(RuntimeError):
@@ -343,7 +375,7 @@ class _ReadPathTool(_PathTool):
 class _ExplodingScopeTool(_PathTool):
     name = "exploding_scope"
 
-    def get_scope_paths(self, **kwargs) -> list[Path]:
+    def analyze_call(self, **kwargs):
         raise RuntimeError("cannot resolve paths")
 
 
@@ -480,30 +512,89 @@ async def test_manager_symlink_alias_serializes(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_manager_does_not_lock_non_mutating_read(tmp_path):
+async def test_manager_read_waits_for_a_writer(tmp_path):
     writer = _PathTool()
     reader = _ReadPathTool()
     manager = _manager(writer, reader)
     path = tmp_path / "shared.txt"
     write_release = writer.release(path)
-    read_release = reader.release(path)
-    read_release.set()
+    reader.release(path).set()
     write_task = _execution(manager, writer.name, path, key="write")
     await asyncio.wait_for(writer.entered(path).wait(), 5)
 
-    read_result = await asyncio.wait_for(
-        _execution(
-            manager, reader.name, path, key="read",
-            permission=Permission(ActionType.READ, RiskLevel.SAFE),
-        ),
-        5,
+    read_task = _execution(
+        manager, reader.name, path, key="read",
+        permission=Permission(ActionType.READ, RiskLevel.SAFE),
     )
-    assert read_result.success
-    assert reader.log == ["start:read", "end:read"]
-    assert not write_task.done()
+    await asyncio.sleep(0)
+    assert reader.log == []
+    assert not read_task.done()
 
     write_release.set()
-    assert (await asyncio.wait_for(write_task, 5)).success
+    results = await asyncio.wait_for(
+        asyncio.gather(write_task, read_task), 5,
+    )
+    assert all(result.success for result in results)
+    assert reader.log == ["start:read", "end:read"]
+
+
+@pytest.mark.asyncio
+async def test_manager_readers_share_the_path(tmp_path):
+    reader = _ReadPathTool()
+    other_reader = _ReadPathTool()
+    other_reader.name = "path_read_2"
+    manager = _manager(reader, other_reader)
+    path = tmp_path / "shared.txt"
+    first_release = reader.release(path)
+    second_release = other_reader.release(path)
+    first = _execution(
+        manager, reader.name, path, key="read",
+        permission=Permission(ActionType.READ, RiskLevel.SAFE),
+    )
+    await asyncio.wait_for(reader.entered(path).wait(), 5)
+    second = _execution(
+        manager, other_reader.name, path, key="read2",
+        permission=Permission(ActionType.READ, RiskLevel.SAFE),
+    )
+    await asyncio.wait_for(other_reader.entered(path).wait(), 5)
+    assert reader.log == ["start:read"]
+    assert other_reader.log == ["start:read2"]
+
+    first_release.set()
+    second_release.set()
+    results = await asyncio.wait_for(
+        asyncio.gather(first, second), 5,
+    )
+    assert all(result.success for result in results)
+
+
+@pytest.mark.asyncio
+async def test_manager_writer_waits_for_readers(tmp_path):
+    reader = _ReadPathTool()
+    writer = _PathTool()
+    manager = _manager(reader, writer)
+    path = tmp_path / "shared.txt"
+    read_release = reader.release(path)
+    writer.release(path).set()
+    read_task = _execution(
+        manager, reader.name, path, key="read",
+        permission=Permission(ActionType.READ, RiskLevel.SAFE),
+    )
+    await asyncio.wait_for(reader.entered(path).wait(), 5)
+
+    write_task = _execution(
+        manager, writer.name, path, key="write",
+        permission=Permission(ActionType.WRITE, RiskLevel.MUTATING),
+    )
+    await asyncio.sleep(0)
+    assert writer.log == []
+    assert not write_task.done()
+
+    read_release.set()
+    results = await asyncio.wait_for(
+        asyncio.gather(read_task, write_task), 5,
+    )
+    assert all(result.success for result in results)
 
 
 @pytest.mark.asyncio
@@ -576,23 +667,20 @@ async def test_manager_releases_lock_on_task_cancellation(tmp_path):
     ]
 
 
+def _shell_request(shell: Shell, command: str, workspace: Path):
+    analysis = shell.analyze_call(
+        command=command, working_dir=str(workspace),
+    )
+    return resolve_lock_request(analysis.permission, analysis.reach)
+
+
 @pytest.mark.asyncio
-async def test_shell_complete_lock_paths_allow_disjoint_targets(tmp_path):
+async def test_shell_complete_lock_requests_allow_disjoint_targets(tmp_path):
     shell = Shell()
     workspace = tmp_path / "ws"
     workspace.mkdir()
-    first = resolve_lock_paths(
-        shell.get_lock_paths(
-            command="touch a.txt", working_dir=str(workspace),
-        ),
-    )
-    second = resolve_lock_paths(
-        shell.get_lock_paths(
-            command="touch b.txt", working_dir=str(workspace),
-        ),
-    )
-    assert first is not None
-    assert second is not None
+    first = _shell_request(shell, "touch a.txt", workspace)
+    second = _shell_request(shell, "touch b.txt", workspace)
     assert first != second
 
     table = PathLockTable()
@@ -601,25 +689,211 @@ async def test_shell_complete_lock_paths_allow_disjoint_targets(tmp_path):
     release = asyncio.Event()
     holder = asyncio.create_task(
         _hold(
-            table, list(first), "first", log,
+            table, first, "first", log,
             entered=entered, release=release,
         ),
     )
     await asyncio.wait_for(entered.wait(), 5)
-    await asyncio.wait_for(_hold(table, list(second), "second", log), 5)
+    await asyncio.wait_for(_hold(table, second, "second", log), 5)
     assert "enter:second" in log
     release.set()
     await asyncio.wait_for(holder, 5)
 
-    incomplete = resolve_lock_paths(
-        shell.get_lock_paths(
-            command="rm *.txt", working_dir=str(workspace),
+    incomplete = _shell_request(shell, "rm *.txt", workspace)
+    assert workspace.resolve() in incomplete.writes
+
+    dynamic = _shell_request(shell, "touch $FILE", workspace)
+    assert dynamic.exclusive is True
+
+
+@pytest.mark.asyncio
+async def test_table_unknown_read_shares_reads_and_blocks_writes(tmp_path):
+    table = PathLockTable()
+    first_path = (tmp_path / "a.txt").resolve()
+    second_path = (tmp_path / "b.txt").resolve()
+    log: list[str] = []
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    reader = asyncio.create_task(
+        _hold(
+            table, LockRequest(read_any=True), "reader", log,
+            entered=entered, release=release,
         ),
     )
-    assert incomplete is not None
-    assert workspace.resolve() in incomplete
+    await asyncio.wait_for(entered.wait(), 5)
 
-    dynamic = shell.get_lock_paths(
-        command="touch $FILE", working_dir=str(workspace),
+    await asyncio.wait_for(
+        _hold(
+            table, LockRequest(reads=(first_path,)), "other_read", log,
+        ),
+        5,
     )
-    assert dynamic is None
+    assert log == ["enter:reader", "enter:other_read", "exit:other_read"]
+
+    writer = asyncio.create_task(
+        _hold(
+            table, LockRequest(writes=(second_path,)), "writer", log,
+        ),
+    )
+    await asyncio.sleep(0)
+    assert "enter:writer" not in log
+
+    release.set()
+    await asyncio.wait_for(asyncio.gather(reader, writer), 5)
+    assert log[-2:] == ["enter:writer", "exit:writer"]
+
+
+@pytest.mark.asyncio
+async def test_table_reader_and_writer_conflict_only_on_overlap(tmp_path):
+    table = PathLockTable()
+    first_path = (tmp_path / "a.txt").resolve()
+    second_path = (tmp_path / "b.txt").resolve()
+    log: list[str] = []
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    reader = asyncio.create_task(
+        _hold(
+            table, LockRequest(reads=(first_path,)), "reader", log,
+            entered=entered, release=release,
+        ),
+    )
+    await asyncio.wait_for(entered.wait(), 5)
+
+    await asyncio.wait_for(
+        _hold(
+            table, LockRequest(writes=(second_path,)), "disjoint", log,
+        ),
+        5,
+    )
+    writer = asyncio.create_task(
+        _hold(
+            table, LockRequest(writes=(first_path,)), "writer", log,
+        ),
+    )
+    await asyncio.sleep(0)
+    assert "enter:writer" not in log
+    release.set()
+    await asyncio.wait_for(asyncio.gather(reader, writer), 5)
+    assert log[-2:] == ["enter:writer", "exit:writer"]
+
+
+def test_resolve_lock_request_new_file_write_is_a_write(tmp_path):
+    path = tmp_path / "new.txt"
+    analysis = WriteFile().analyze_call(
+        file_path=str(path), content="x",
+    )
+    assert analysis.permission == Permission(
+        ActionType.WRITE, RiskLevel.SAFE,
+    )
+    request = resolve_lock_request(analysis.permission, analysis.reach)
+    assert request.writes == (path.resolve(),)
+    assert request.reads == ()
+
+
+class _ReachTool(BaseTool):
+    """An event-gated tool whose call declares read and write reach."""
+
+    name = "reach_tool"
+    description = "Event-gated reach tool"
+    parameters = {
+        "type": "object",
+        "properties": {
+            "key": {"type": "string"},
+            "reads": {"type": "array", "items": {"type": "string"}},
+            "writes": {"type": "array", "items": {"type": "string"}},
+        },
+    }
+    permission = Permission(ActionType.EXECUTE, RiskLevel.MUTATING)
+
+    def __init__(self) -> None:
+        self._entered: dict[str, asyncio.Event] = {}
+        self._release: dict[str, asyncio.Event] = {}
+        self.log: list[str] = []
+
+    def entered(self, key: str) -> asyncio.Event:
+        return self._entered.setdefault(key, asyncio.Event())
+
+    def release(self, key: str) -> asyncio.Event:
+        return self._release.setdefault(key, asyncio.Event())
+
+    def analyze_call(self, **kwargs) -> CallAnalysis:
+        return CallAnalysis(
+            permission=self.permission,
+            reach=PathReach(
+                read=tuple(Path(p) for p in kwargs.get("reads") or ()),
+                write=tuple(Path(p) for p in kwargs.get("writes") or ()),
+            ),
+        )
+
+    async def execute(
+        self,
+        key: str = "call",
+        reads=None,  # noqa: ARG002
+        writes=None,  # noqa: ARG002
+        *,
+        agent_state: AgentState | None = None,  # noqa: ARG002
+    ) -> ToolResult:
+        self.log.append(f"start:{key}")
+        self.entered(key).set()
+        try:
+            await self.release(key).wait()
+        except asyncio.CancelledError:
+            self.log.append(f"cancel:{key}")
+            raise
+        self.log.append(f"end:{key}")
+        return ToolResult(self.name, True, key)
+
+
+def _reach_execution(
+    manager: ToolManager,
+    tool: _ReachTool,
+    key: str,
+    reads: list[Path],
+    writes: list[Path],
+) -> asyncio.Task[ToolResult]:
+    params = {
+        "key": key,
+        "reads": [str(path) for path in reads],
+        "writes": [str(path) for path in writes],
+    }
+    call = ToolCall(key, tool.name, params)
+    analysis = tool.analyze_call(**params)
+    decision = ToolDecision(
+        analysis.permission, Decision.ALLOW, analysis=analysis,
+    )
+    return asyncio.create_task(
+        manager.execute(call, state=AgentState(), decision=decision),
+    )
+
+
+@pytest.mark.asyncio
+async def test_manager_shared_readers_run_together_writer_waits_for_all(
+    tmp_path,
+):
+    tool = _ReachTool()
+    manager = _manager(tool)
+    a, b, c = (tmp_path / name for name in ("a.txt", "b.txt", "c.txt"))
+    d, e = tmp_path / "d.txt", tmp_path / "e.txt"
+
+    first = _reach_execution(manager, tool, "c1", [a, b], [d])
+    await asyncio.wait_for(tool.entered("c1").wait(), 5)
+    second = _reach_execution(manager, tool, "c2", [a, c], [e])
+    await asyncio.wait_for(tool.entered("c2").wait(), 5)
+    assert tool.log == ["start:c1", "start:c2"]
+
+    third = _reach_execution(manager, tool, "c3", [], [b, c])
+    await asyncio.sleep(0)
+    assert tool.log == ["start:c1", "start:c2"]
+
+    tool.release("c1").set()
+    await asyncio.sleep(0)
+    assert "start:c3" not in tool.log
+
+    tool.release("c2").set()
+    await asyncio.wait_for(tool.entered("c3").wait(), 5)
+    tool.release("c3").set()
+    results = await asyncio.wait_for(
+        asyncio.gather(first, second, third), 5,
+    )
+    assert all(result.success for result in results)
+    assert tool.log[-2:] == ["start:c3", "end:c3"]

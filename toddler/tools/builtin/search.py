@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from toddler.tools.base import BaseTool, ToolResult
+from toddler.tools.base import BaseTool, CallAnalysis, ToolResult
 from toddler.tools.policy import ActionType, Permission, RiskLevel
 from toddler.tools.registry import TOOL_CATALOG
 from toddler.tools.utils import display_path
@@ -89,10 +89,10 @@ class Grep(BaseTool):
     #: A search touches nothing; the loop may continue while it runs.
     backgroundable = True
 
-    def get_scope_paths(self, **kwargs) -> list[Path]:
+    def analyze_call(self, **kwargs) -> CallAnalysis:
         """The searched directory — the working one when ``path`` is
         omitted, which is what ``execute`` reads."""
-        return super().get_scope_paths(path=kwargs.get("path") or ".")
+        return super().analyze_call(path=kwargs.get("path") or ".")
 
     async def execute(
         self,
@@ -381,10 +381,10 @@ class Glob(BaseTool):
     #: A search touches nothing; the loop may continue while it runs.
     backgroundable = True
 
-    def get_scope_paths(self, **kwargs) -> list[Path]:
+    def analyze_call(self, **kwargs) -> CallAnalysis:
         """The globbed directory — the working one when ``path`` is
         omitted, which is what ``execute`` reads."""
-        return super().get_scope_paths(path=kwargs.get("path") or ".")
+        return super().analyze_call(path=kwargs.get("path") or ".")
 
     async def execute(
         self,

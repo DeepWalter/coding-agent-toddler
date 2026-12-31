@@ -97,7 +97,9 @@ async def test_failed_new_file_write_leaves_no_temp(tmp_path, monkeypatch):
 
 
 def _write_permission(file_path) -> Permission:
-    return WriteFile().get_permission(file_path=file_path, content="x")
+    return WriteFile().analyze_call(
+        file_path=file_path, content="x",
+    ).permission
 
 
 def test_write_permission_is_safe_for_a_new_file(tmp_path):
@@ -125,5 +127,7 @@ def test_write_permission_treats_a_dangling_symlink_as_existing(tmp_path):
 def test_write_permission_keeps_the_fallback_for_an_unusable_path():
     tool = WriteFile()
     fallback = Permission(ActionType.WRITE, RiskLevel.MUTATING)
-    assert tool.get_permission(content="x") == fallback
-    assert tool.get_permission(file_path="", content="x") == fallback
+    assert tool.analyze_call(content="x").permission == fallback
+    assert tool.analyze_call(
+        file_path="", content="x",
+    ).permission == fallback

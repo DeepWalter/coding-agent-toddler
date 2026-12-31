@@ -23,6 +23,7 @@ from toddler.tools.builtin.shell.analysis.words import (
     word_from_node,
 )
 from toddler.tools.policy import ActionType, Permission, RiskLevel
+from toddler.tools.reach import PathReach
 
 __all__ = [
     "analyze_shell_command",
@@ -87,8 +88,9 @@ class _Analyzer:
         self._command = command
         self._raw_cwd = cwd
         self._cwd: Path | None = resolve_cwd(cwd)
-        self._paths: set[Path] = set()
-        self._unresolved: list[str] = []
+        self._read_paths: set[Path] = set()
+        self._write_paths: set[Path] = set()
+        self._unresolved: list[tuple[str, bool]] = []
         self._mutating = False
         self._complete = True
         self._reason: str | None = None
@@ -108,6 +110,9 @@ class _Analyzer:
 
     def _mark_dangerous(self) -> None:
         self._dangerous = True
+
+    def _add_unresolved(self, raw: str, *, write: bool) -> None:
+        self._unresolved.append((raw, write))
 
     def run(self, tree: Tree) -> ShellAnalysis:
         root = tree.root_node
@@ -137,13 +142,22 @@ class _Analyzer:
             risk = RiskLevel.SAFE
         permission = Permission(ActionType.EXECUTE, risk)
         cwd_value = self._cwd if self._cwd is not None else self._raw_cwd
+        reach = PathReach(
+            read=tuple(sorted(self._read_paths - self._write_paths, key=str)),
+            write=tuple(sorted(self._write_paths, key=str)),
+            unresolved_read=tuple(dict.fromkeys(
+                raw for raw, write in self._unresolved if not write
+            )),
+            unresolved_write=tuple(dict.fromkeys(
+                raw for raw, write in self._unresolved if write
+            )),
+            cwd=cwd_value,
+            complete=self._complete,
+        )
         return ShellAnalysis(
             permission=permission,
+            reach=reach,
             mutating=self._mutating,
-            complete=self._complete,
-            paths=tuple(sorted(self._paths, key=str)),
-            unresolved=tuple(dict.fromkeys(self._unresolved)),
-            cwd=cwd_value,
             reason=self._reason,
             forbidden=self._forbidden,
         )
@@ -301,7 +315,7 @@ class _Analyzer:
             self._mark_incomplete("dynamic command name")
             self._mark_dangerous()
             self._mutating = True
-            self._unresolved.append(command_word.raw)
+            self._add_unresolved(command_word.raw, write=True)
             return
         command_text = command_word.text
         base = command_text.rsplit("/", 1)[-1]
@@ -316,11 +330,9 @@ class _Analyzer:
             self._mark_dangerous()
             self._mark_incomplete("command substitution")
             self._mutating = True
-        if any(word.dynamic for word in words):
+        dynamic_words = [word for word in words if word.dynamic]
+        if dynamic_words:
             self._mark_incomplete("dynamic argument")
-            for word in words:
-                if word.dynamic:
-                    self._unresolved.append(word.raw)
 
         if segment_is_dangerous(
             base,
@@ -337,17 +349,21 @@ class _Analyzer:
             self._mutating = True
         if not effect.complete:
             self._mark_incomplete(effect.reason or f"unsupported {base}")
-        for word in effect.paths:
-            self._record_word(word)
+        for word in effect.read_paths:
+            self._record_word(word, write=False)
+        for word in effect.write_paths:
+            self._record_word(word, write=True)
+        for word in dynamic_words:
+            self._add_unresolved(word.raw, write=self._mutating)
 
     # ------------------------------------------------------------------
     # Path recording and redirections
     # ------------------------------------------------------------------
 
-    def _record_word(self, word: Word) -> None:
+    def _record_word(self, word: Word, *, write: bool) -> None:
         if word.dynamic:
             self._mark_incomplete("dynamic path")
-            self._unresolved.append(word.raw)
+            self._add_unresolved(word.raw, write=write)
             return
         if word.glob:
             self._mark_incomplete("glob")
@@ -355,25 +371,33 @@ class _Analyzer:
                 word.text, cwd=self._cwd, expand_tilde=True,
             )
             if path is None:
-                self._unresolved.append(word.raw)
+                self._add_unresolved(word.raw, write=write)
                 return
             for match in glob_matches(path):
-                self._add_resolved(match)
+                self._add_resolved(match, write=write)
             return
         path = absolute_path(
             word.text, cwd=self._cwd, expand_tilde=not word.quoted,
         )
         if path is None:
             self._mark_incomplete("unresolvable path")
-            self._unresolved.append(word.raw)
+            self._add_unresolved(word.raw, write=write)
             return
-        self._paths.add(path)
+        if write:
+            self._write_paths.add(path)
+        else:
+            self._read_paths.add(path)
 
-    def _add_resolved(self, path: Path) -> None:
+    def _add_resolved(self, path: Path, *, write: bool) -> None:
         try:
-            self._paths.add(path.resolve())
+            resolved = path.resolve()
         except (OSError, RuntimeError, ValueError):
-            self._unresolved.append(str(path))
+            self._add_unresolved(str(path), write=write)
+            return
+        if write:
+            self._write_paths.add(resolved)
+        else:
+            self._read_paths.add(resolved)
 
     def _apply_redirect(self, node: Node) -> None:  # noqa: C901
         if node.type == "heredoc_redirect":
@@ -417,9 +441,9 @@ class _Analyzer:
             self._mark_incomplete("redirect substitution")
         if operator in _WRITE_REDIRECT_OPS:
             self._mutating = True
-            self._record_word(word)
+            self._record_word(word, write=True)
         elif operator in _READ_REDIRECT_OPS:
-            self._record_word(word)
+            self._record_word(word, write=False)
         else:
             self._mark_incomplete("redirection")
 

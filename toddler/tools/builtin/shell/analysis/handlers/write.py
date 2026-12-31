@@ -75,12 +75,12 @@ def _write_simple(
         effect.reason = "unknown option"
     for name, word in values:
         if name in path_values:
-            effect.paths.append(word)
+            effect.read_paths.append(word)
     operands = operands_without_stdin(operands)
     if not operands:
         effect.complete = False
         effect.reason = "missing target operand"
-    effect.paths.extend(operands)
+    effect.write_paths.extend(operands)
     if base == "tee" and not operands:
         effect.mutating = False
         effect.mutating_known = True
@@ -124,16 +124,26 @@ def _transfer(
             target_directory = value
     operands = operands_without_stdin(operands)
     if target_directory is not None:
-        effect.paths.append(target_directory)
-        effect.paths.extend(operands)
+        destinations = [target_directory]
+        sources = operands
         if not operands:
             effect.complete = False
             effect.reason = "missing source operand"
+    elif len(operands) >= 2:
+        destinations = [operands[-1]]
+        sources = operands[:-1]
     else:
-        if len(operands) < 2:
-            effect.complete = False
-            effect.reason = "missing destination operand"
-        effect.paths.extend(operands)
+        destinations = []
+        sources = operands
+        effect.complete = False
+        effect.reason = "missing destination operand"
+    if base == "mv":
+        # Moving removes the source entry as well as writing the
+        # destination, so both sides are written.
+        effect.write_paths.extend(sources)
+    else:
+        effect.read_paths.extend(sources)
+    effect.write_paths.extend(destinations)
     return effect
 
 

@@ -22,7 +22,7 @@ def _handle_awk(
     while index < len(words):
         word = words[index]
         if word.dynamic:
-            effect.paths.append(word)
+            effect.write_paths.append(word)
             index += 1
             continue
         text = word.text
@@ -30,7 +30,7 @@ def _handle_awk(
             if not program_seen and not script_file_seen:
                 program_seen = True
             else:
-                effect.paths.append(word)
+                effect.write_paths.append(word)
             index += 1
             continue
         if text.startswith("--"):
@@ -38,10 +38,10 @@ def _handle_awk(
             if name == "--file":
                 script_file_seen = True
                 if separator:
-                    effect.paths.append(literal_word(value))
+                    effect.write_paths.append(literal_word(value))
                 elif index + 1 < len(words):
                     index += 1
-                    effect.paths.append(words[index])
+                    effect.write_paths.append(words[index])
             elif (
                 name in ("--field-separator", "--assign")
                 and not separator
@@ -61,10 +61,10 @@ def _handle_awk(
             script_file_seen = True
             remainder = cluster[1:]
             if remainder:
-                effect.paths.append(literal_word(remainder))
+                effect.write_paths.append(literal_word(remainder))
             elif index + 1 < len(words):
                 index += 1
-                effect.paths.append(words[index])
+                effect.write_paths.append(words[index])
         index += 1
     return effect
 

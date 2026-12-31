@@ -36,14 +36,11 @@ class _ShellUnderTest:
         self.tool = Shell()
         self._manager = PermissionManager(policy)
 
-    def get_permission(self, **kwargs) -> Permission:
-        return self.tool.get_permission(**kwargs)
-
-    def get_scope_paths(self, **kwargs) -> list[Path]:
-        return self.tool.get_scope_paths(**kwargs)
+    def analyze(self, **kwargs):
+        return self.tool.analyze_call(**kwargs)
 
     def scope(self, **kwargs) -> FileScope:
-        return self._manager.classify(self.tool.get_scope_paths(**kwargs))
+        return self._manager.classify_reach(self.analyze(**kwargs).reach)
 
 
 @pytest.fixture
@@ -237,9 +234,9 @@ class TestPermissionIsUnchanged:
     permission: a safe command stays safe, a dangerous one stays dangerous."""
 
     def test_classification_still_comes_from_the_command(self, shell):
-        assert shell.get_permission(command="ls -la") == Permission(
+        assert shell.analyze(command="ls -la").permission == Permission(
             ActionType.EXECUTE, RiskLevel.SAFE,
         )
-        assert shell.get_permission(command="ls && rm -rf /tmp/x") == Permission(
-            ActionType.EXECUTE, RiskLevel.DANGEROUS,
-        )
+        assert shell.analyze(
+            command="ls && rm -rf /tmp/x",
+        ).permission == Permission(ActionType.EXECUTE, RiskLevel.DANGEROUS)

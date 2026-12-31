@@ -13,7 +13,7 @@ from toddler.tools.builtin.shell import (
     analyze_shell_command,
     classify_command,
 )
-from toddler.tools.locks import resolve_lock_paths
+from toddler.tools.locks import resolve_lock_request
 from toddler.tools.manager import DirectCall, ToolManager
 from toddler.tools.policy import (
     ActionType,
@@ -47,9 +47,11 @@ def outside(tmp_path: Path) -> Path:
 
 
 def _scope(command: str, cwd: Path, workspace: Path) -> FileScope:
-    paths = Shell().get_scope_paths(command=command, working_dir=str(cwd))
+    analysis = Shell().analyze_call(
+        command=command, working_dir=str(cwd),
+    )
     policy = FileScopePolicy(workspace)
-    return PermissionManager(policy).classify(paths)
+    return PermissionManager(policy).classify_reach(analysis.reach)
 
 
 # ---------------------------------------------------------------------------
@@ -80,7 +82,9 @@ def test_relative_dotdot_and_symlink_paths_are_canonical(workspace):
     assert analysis.paths == (
         (workspace / "a.txt").resolve(),
     )
-    assert resolve_lock_paths(analysis.paths) == analysis.paths
+    request = resolve_lock_request(analysis.permission, analysis.reach)
+    assert request.writes == analysis.paths
+    assert request.reads == ()
 
 
 def test_complete_absolute_path_ignores_external_cwd(workspace, outside):
@@ -91,10 +95,10 @@ def test_complete_absolute_path_ignores_external_cwd(workspace, outside):
     assert analysis.complete is True
     assert analysis.paths == (target.resolve(),)
 
-    scope_paths = Shell().get_scope_paths(
+    call = Shell().analyze_call(
         command=command, working_dir=str(outside),
     )
-    assert scope_paths == [target.resolve()]
+    assert call.reach.write == (target.resolve(),)
     assert _scope(command, outside, workspace) is FileScope.WORKSPACE
 
 
@@ -107,9 +111,7 @@ def test_incomplete_command_adds_cwd_guard(workspace, outside):
     assert analysis.mutating is True
     assert script.resolve() in analysis.paths
 
-    scope_paths = Shell().get_scope_paths(
-        command=command, working_dir=str(outside),
-    )
+    scope_paths = FileScopePolicy(workspace).scope_paths(analysis.reach)
     assert outside.resolve() in scope_paths
     assert script.resolve() in scope_paths
     assert _scope(command, outside, workspace) is FileScope.EXTERNAL
@@ -140,9 +142,11 @@ def test_glob_in_complete_command_is_incomplete(workspace):
 
     assert analysis.complete is False
     assert analysis.mutating is True
-    assert workspace.resolve() in Shell().get_lock_paths(
+    call = Shell().analyze_call(
         command=command, working_dir=str(workspace),
     )
+    request = resolve_lock_request(call.permission, call.reach)
+    assert workspace.resolve() in request.writes
     assert (workspace / "a.txt").resolve() in analysis.paths
     assert (workspace / "b.txt").resolve() in analysis.paths
 
@@ -154,10 +158,11 @@ def test_dynamic_expansion_is_incomplete_and_marks_external(workspace):
     assert analysis.complete is False
     assert analysis.mutating is True
     assert analysis.unresolved == ("$FILE",)
-    lock_paths = Shell().get_lock_paths(
+    call = Shell().analyze_call(
         command=command, working_dir=str(workspace),
     )
-    assert lock_paths is None
+    request = resolve_lock_request(call.permission, call.reach)
+    assert request.exclusive is True
 
     assert _scope("cat $HOME/.env", workspace, workspace) is FileScope.EXTERNAL
 
@@ -256,16 +261,20 @@ def test_restricted_path_is_detected(workspace):
     secret = workspace / ".env"
     secret.write_text("SECRET=1\n", encoding="utf-8")
     policy = FileScopePolicy(workspace, (".env",))
-    paths = Shell().get_scope_paths(
+    reach = Shell().analyze_call(
         command="cat .env", working_dir=str(workspace),
-    )
-    assert PermissionManager(policy).classify(paths) is FileScope.RESTRICTED
-
-    nested = Shell().get_scope_paths(
-        command="echo $(cat .env)", working_dir=str(workspace),
-    )
+    ).reach
     assert (
-        PermissionManager(policy).classify(nested) is FileScope.RESTRICTED
+        PermissionManager(policy).classify_reach(reach)
+        is FileScope.RESTRICTED
+    )
+
+    nested = Shell().analyze_call(
+        command="echo $(cat .env)", working_dir=str(workspace),
+    ).reach
+    assert (
+        PermissionManager(policy).classify_reach(nested)
+        is FileScope.RESTRICTED
     )
 
 
@@ -659,30 +668,39 @@ def test_shell_mutating_permission_matrix():
     assert Permission(ActionType.EXECUTE, RiskLevel.MUTATING).is_mutating is True
 
 
-def test_lock_paths_follow_completeness_rule(workspace, outside):
+def _request(shell: Shell, command: str, cwd: Path):
+    analysis = shell.analyze_call(command=command, working_dir=str(cwd))
+    return resolve_lock_request(analysis.permission, analysis.reach)
+
+
+def test_lock_request_follows_completeness_rule(workspace, outside):
     shell = Shell()
 
-    complete = shell.get_lock_paths(
-        command="touch a.txt b.txt", working_dir=str(workspace),
-    )
-    assert complete == [
+    complete = _request(shell, "touch a.txt b.txt", workspace)
+    assert complete.writes == (
         (workspace / "a.txt").resolve(),
         (workspace / "b.txt").resolve(),
-    ]
-
-    external = shell.get_lock_paths(
-        command="touch newfile", working_dir=str(outside),
     )
-    assert external == [(outside / "newfile").resolve()]
+    assert complete.reads == ()
 
-    assert shell.get_lock_paths(
-        command="cat a.txt", working_dir=str(workspace),
-    ) == []
+    external = _request(shell, "touch newfile", outside)
+    assert external.writes == ((outside / "newfile").resolve(),)
 
-    incomplete = shell.get_lock_paths(
-        command="rm *.txt", working_dir=str(workspace),
-    )
-    assert workspace.resolve() in incomplete
+    read = _request(shell, "cat a.txt", workspace)
+    assert read.reads == ((workspace / "a.txt").resolve(),)
+    assert read.writes == ()
+
+    incomplete = _request(shell, "rm *.txt", workspace)
+    assert workspace.resolve() in incomplete.writes
+
+    mixed = _request(shell, "cat a.txt > out.txt", workspace)
+    assert mixed.reads == ((workspace / "a.txt").resolve(),)
+    assert mixed.writes == ((workspace / "out.txt").resolve(),)
+
+    dynamic_read = _request(shell, "cat $FILE", workspace)
+    assert dynamic_read.read_any is True
+    assert dynamic_read.exclusive is False
+    assert dynamic_read.writes == ()
 
 
 @pytest.mark.asyncio
@@ -748,3 +766,107 @@ async def test_shell_mutating_write_is_checkpointed_in_auto_mode(tmp_path):
     )
     assert manual.permission == Permission(ActionType.EXECUTE, RiskLevel.MUTATING)
     assert manual.decision is Decision.ASK
+
+# ---------------------------------------------------------------------------
+# Reach direction and single analysis
+# ---------------------------------------------------------------------------
+
+
+def test_command_directions_are_tracked(workspace):
+    read = analyze_shell_command("cat a.txt", workspace)
+    assert read.reach.read == ((workspace / "a.txt").resolve(),)
+    assert read.reach.write == ()
+
+    redirect = analyze_shell_command("cat a.txt > out.txt", workspace)
+    assert redirect.reach.read == ((workspace / "a.txt").resolve(),)
+    assert redirect.reach.write == ((workspace / "out.txt").resolve(),)
+
+    copy = analyze_shell_command("cp a.txt b.txt", workspace)
+    assert copy.reach.read == ((workspace / "a.txt").resolve(),)
+    assert copy.reach.write == ((workspace / "b.txt").resolve(),)
+
+    move = analyze_shell_command("mv a.txt b.txt", workspace)
+    assert set(move.reach.write) == {
+        (workspace / "a.txt").resolve(),
+        (workspace / "b.txt").resolve(),
+    }
+    assert move.reach.read == ()
+
+    in_place = analyze_shell_command("sed -i 's/a/b/' a.txt", workspace)
+    assert in_place.reach.read == ()
+    assert in_place.reach.write == ((workspace / "a.txt").resolve(),)
+
+    commit = analyze_shell_command("git commit -m x", workspace)
+    assert commit.reach.write == (workspace.resolve(),)
+    status = analyze_shell_command("git status", workspace)
+    assert status.reach.read == (workspace.resolve(),)
+
+
+@pytest.mark.asyncio
+async def test_gated_shell_call_analyzes_once(workspace, monkeypatch):
+    shell = Shell()
+    calls = 0
+    original = shell._analyze
+
+    def counting(kwargs):
+        nonlocal calls
+        calls += 1
+        return original(kwargs)
+
+    monkeypatch.setattr(shell, "_analyze", counting)
+    registry = ToolRegistry()
+    registry.register(shell)
+    manager = ToolManager(
+        registry, scope_policy=FileScopePolicy(workspace),
+    )
+    state = AgentState(permission_mode=PermissionMode.AUTO)
+    call = ToolCall(
+        "c1",
+        "shell",
+        {
+            "command": "touch new.txt",
+            "working_dir": str(workspace),
+        },
+    )
+    prepared = manager.prepare_call(call, state)
+    assert isinstance(prepared, DirectCall)
+    assert prepared.decision.analysis is not None
+
+    result, _ = await manager.finish_call(prepared, state=state)
+    assert result.success
+    assert calls == 1
+
+
+@pytest.mark.asyncio
+async def test_denied_shell_call_analyzes_once(workspace, monkeypatch):
+    shell = Shell()
+    calls = 0
+    original = shell._analyze
+
+    def counting(kwargs):
+        nonlocal calls
+        calls += 1
+        return original(kwargs)
+
+    monkeypatch.setattr(shell, "_analyze", counting)
+    registry = ToolRegistry()
+    registry.register(shell)
+    manager = ToolManager(
+        registry, scope_policy=FileScopePolicy(workspace),
+    )
+    state = AgentState()
+    call = ToolCall(
+        "c1",
+        "shell",
+        {
+            "command": "sleep 5 &",
+            "working_dir": str(workspace),
+        },
+    )
+    prepared = manager.prepare_call(call, state)
+    assert isinstance(prepared, DirectCall)
+    result, _ = await manager.finish_call(prepared, state=state)
+    assert not result.success
+    assert "background" in (result.error or "")
+    assert calls == 1
+

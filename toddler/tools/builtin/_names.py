@@ -28,7 +28,7 @@ ENTER_PLAN_MODE_NAME = "enter_plan_mode"
 
 #: What the shell expands at run time.  A word still carrying it is not a
 #: path anyone can place — the shell would open something other than the
-#: spelling.  ``Shell`` reports such words verbatim in ``get_scope_paths``,
+#: spelling.  The analyzer reports such words as unresolved on their side,
 #: and :meth:`~toddler.tools.policy.FileScopePolicy.classify` reads one as
 #: external, so the call asks instead of being assumed local.
 EXPANSION_MARK = "$"

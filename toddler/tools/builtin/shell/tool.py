@@ -9,12 +9,10 @@ import signal
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from toddler.tools.base import BaseTool, ToolResult
-from toddler.tools.builtin._names import EXPANSION_MARK
+from toddler.tools.base import BaseTool, CallAnalysis, ToolResult
 from toddler.tools.builtin.shell.analysis import (
     ShellAnalysis,
     analyze_shell_command,
-    classify_command,
 )
 from toddler.tools.policy import ActionType, Permission, RiskLevel
 from toddler.tools.registry import TOOL_CATALOG
@@ -36,45 +34,14 @@ def _working_dir(working_dir: str | None) -> Path:
     return display_path(working_dir) if working_dir else Path.cwd()
 
 
-def _dynamic_path(raw: str) -> Path:
-    """A dynamic token as a permission path.
-
-    The policy reads ``EXPANSION_MARK`` as an unknown reach and asks.  A
-    token without the marker (a backtick substitution, process
-    substitution, or brace expression) gets the marker so it is still
-    treated as unknown rather than as a local relative path.
-    """
-    if EXPANSION_MARK in raw:
-        return Path(raw)
-    return Path(EXPANSION_MARK + raw)
-
-
-def _permission_paths(analysis: ShellAnalysis) -> list[Path]:
-    """Paths for the permission gate, with cwd fallback when incomplete."""
-    if analysis.complete:
-        return list(analysis.paths)
-    cwd = analysis.cwd
-    paths: list[Path] = [cwd] if cwd is not None else []
-    paths.extend(analysis.paths)
-    paths.extend(_dynamic_path(raw) for raw in analysis.unresolved)
-    return list(dict.fromkeys(paths))
-
-
-def _lock_paths(analysis: ShellAnalysis) -> list[Path] | None:
-    """Paths for the mutation lock table.
-
-    ``[]`` means no lock; ``None`` means unknown reach (exclusive).
-    """
-    if not analysis.mutating:
-        return []
-    if analysis.unresolved:
+def _forbidden_text(analysis: ShellAnalysis) -> str | None:
+    """The refusal sentence for a banned construct the command uses."""
+    if analysis.forbidden is None:
         return None
-    if analysis.complete:
-        return list(analysis.paths)
-    cwd = analysis.cwd
-    paths: list[Path] = [cwd] if cwd is not None else []
-    paths.extend(analysis.paths)
-    return list(dict.fromkeys(paths))
+    return (
+        f"{analysis.forbidden}; background commands are not allowed — "
+        "run the command in the foreground"
+    )
 
 
 @TOOL_CATALOG.register()
@@ -144,48 +111,35 @@ class Shell(BaseTool):
     #: before the next request.
     backgroundable = True
 
-    def get_permission(self, **kwargs) -> Permission:
-        command = str(kwargs.get("command", ""))
-        if not command:
-            return Permission(ActionType.EXECUTE, RiskLevel.DANGEROUS)
-        return classify_command(command)
-
-    def forbidden_reason(self, **kwargs) -> str | None:
-        """Why a command is refused outright — e.g. backgrounding."""
-        analysis = self._analyze(kwargs)
-        if analysis.forbidden is None:
-            return None
-        return (
-            f"{analysis.forbidden}; background commands are not allowed — "
-            "run the command in the foreground"
-        )
+    #: The prepared analysis carries the banned-construct sentence, so a
+    #: gated call does not parse the command a second time in execute.
+    accepts_call_analysis = True
 
     # ------------------------------------------------------------------
-    # File scope (dynamic — based on the command string)
+    # Analysis (dynamic — based on the command string)
     # ------------------------------------------------------------------
 
     def _analyze(self, kwargs: dict) -> ShellAnalysis:
         cwd = _working_dir(kwargs.get("working_dir"))
         return analyze_shell_command(str(kwargs.get("command", "")), cwd)
 
-    def get_scope_paths(self, **kwargs) -> list[Path]:
-        """The paths the permission gate should place.
+    def analyze_call(self, **kwargs) -> CallAnalysis:
+        """Analyze the command once: permission, reach, and ban reason.
 
-        A complete analysis returns the canonical paths the command touches;
-        an incomplete one adds the resolved cwd as a fallback guard and keeps
-        unresolved expansions as external markers.
+        The action is always ``EXECUTE``; the risk, the read and write
+        paths, unresolved dynamic tokens, cwd fallback, and completeness
+        all come from the same parse of the command string.
         """
-        return _permission_paths(self._analyze(kwargs))
+        analysis = self._analyze(kwargs)
+        return CallAnalysis(
+            permission=analysis.permission,
+            reach=analysis.reach,
+            forbidden_reason=_forbidden_text(analysis),
+        )
 
-    def get_lock_paths(self, **kwargs) -> list[Path] | None:
-        """The paths a mutating call reserves.
-
-        Complete mutating analysis locks only its concrete canonical paths.
-        Incomplete mutation adds the resolved cwd; unresolved/dynamic reach
-        returns ``None`` for exclusive locking.  Non-mutating calls return
-        an empty list.
-        """
-        return _lock_paths(self._analyze(kwargs))
+    def forbidden_reason(self, **kwargs) -> str | None:
+        """Why a command is refused outright — e.g. backgrounding."""
+        return self.analyze_call(**kwargs).forbidden_reason
 
     # ------------------------------------------------------------------
     # Execution
@@ -197,6 +151,7 @@ class Shell(BaseTool):
         working_dir: str | None = None,
         timeout: int | None = None,
         *,
+        call_analysis: CallAnalysis | None = None,
         agent_state: AgentState | None = None,  # noqa: ARG002
     ) -> ToolResult:
         cwd = str(_working_dir(working_dir))
@@ -208,7 +163,12 @@ class Shell(BaseTool):
                 error=f"Working directory does not exist: {cwd}",
             )
 
-        reason = self.forbidden_reason(command=command, working_dir=working_dir)  # noqa: E501
+        if call_analysis is not None:
+            reason = call_analysis.forbidden_reason
+        else:
+            reason = self.forbidden_reason(
+                command=command, working_dir=working_dir,
+            )
         if reason is not None:
             return ToolResult(
                 tool_name=self.name,

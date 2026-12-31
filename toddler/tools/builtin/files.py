@@ -9,7 +9,7 @@ from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from toddler.tools.base import BaseTool, ToolResult
+from toddler.tools.base import BaseTool, CallAnalysis, ToolResult
 from toddler.tools.policy import ActionType, Permission, RiskLevel
 from toddler.tools.registry import TOOL_CATALOG
 from toddler.tools.utils import display_path, expand_path
@@ -226,20 +226,25 @@ class WriteFile(BaseTool):
     path_params = ("file_path",)
 
     #: Static fallback: an existing target is a mutating overwrite.  A
-    #: new target is classified safe per call in :meth:`get_permission`.
+    #: new target is classified safe per call in :meth:`analyze_call`.
     permission = Permission(ActionType.WRITE, RiskLevel.MUTATING)
 
-    def get_permission(self, **kwargs) -> Permission:
+    def analyze_call(self, **kwargs) -> CallAnalysis:
         """Creating a new file is safe; overwriting one is not.
 
         A target already on disk — including a dangling symlink — is a
-        mutating overwrite.  An unusable path stays at the static
-        fallback so the call asks rather than slipping through.
+        mutating overwrite; a new target is a safe write.  Either way
+        the reach writes the target.  An unusable path keeps the static
+        mutating fallback so the call asks rather than slipping through.
         """
         path = expand_path(kwargs.get("file_path"))
+        permission = self.permission
         if path is not None and not os.path.lexists(path):
-            return Permission(ActionType.WRITE, RiskLevel.SAFE)
-        return self.permission
+            permission = Permission(ActionType.WRITE, RiskLevel.SAFE)
+        return CallAnalysis(
+            permission=permission,
+            reach=self._reach_for_permission(permission, kwargs),
+        )
 
     async def execute(
         self,

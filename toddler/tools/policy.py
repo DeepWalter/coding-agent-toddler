@@ -20,10 +20,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from toddler.tools.builtin import EXPANSION_MARK
+from toddler.tools.reach import PathReach
 from toddler.tools.utils import normalize_path, resolve_path
 
 if TYPE_CHECKING:
-    from toddler.tools.base import BaseTool
+    from toddler.tools.base import BaseTool, CallAnalysis
 
 __all__ = [
     "ActionType",
@@ -271,6 +272,32 @@ class FileScopePolicy:
                 scope = FileScope.EXTERNAL
         return scope
 
+    def scope_paths(self, reach: PathReach) -> tuple[Path, ...]:
+        """The concrete paths a call of *reach* names, for placing.
+
+        Every read and write path, plus the working directory when the
+        analysis is incomplete — the same fallback the lock table uses.
+        Unresolved tokens are not paths and are handled separately.
+        """
+        paths: list[Path] = [*reach.read, *reach.write]
+        if not reach.complete and reach.cwd is not None:
+            paths.append(reach.cwd)
+        return tuple(dict.fromkeys(paths))
+
+    def classify_reach(self, reach: PathReach) -> FileScope:
+        """The scope of a call's *reach*.
+
+        The concrete paths are placed as usual; a restricted path wins
+        outright.  Any unresolved token means the call would open a path
+        its spelling does not name, so the reach is at least external.
+        """
+        scope = self.classify_many(self.scope_paths(reach))
+        if scope is FileScope.RESTRICTED:
+            return scope
+        if reach.unresolved:
+            return FileScope.EXTERNAL
+        return scope
+
     def restricted_match(
         self, paths: Iterable[str | os.PathLike[str] | None]
     ) -> Path | None:
@@ -327,9 +354,9 @@ _AUTO_APPROVED: dict[PermissionMode, frozenset[Permission]] = {
 class PermissionManager:
     """The gating policy — what a permission reaching a scope decides.
 
-    Owns the session's :class:`FileScopePolicy`: a tool reports the paths
-    its call names (:meth:`~toddler.tools.base.BaseTool.get_scope_paths`)
-    and this is the only place they are placed.  Stateless about the mode:
+    Owns the session's :class:`FileScopePolicy`: a tool reports the reach
+    its call has (:meth:`~toddler.tools.base.BaseTool.analyze_call`) and
+    this is the only place it is placed.  Stateless about the mode:
     the caller passes the agent's live :class:`PermissionMode` into every
     :meth:`decide`, so the policy can be shared without mirroring the
     agent state.  The loop's gate is the only caller, and it is the only
@@ -362,8 +389,12 @@ class PermissionManager:
     def classify(
         self, paths: Iterable[str | os.PathLike[str] | None]
     ) -> FileScope:
-        """The strictest scope among *paths* — one call's reach."""
+        """The strictest scope among *paths*."""
         return self.scope_policy.classify_many(paths)
+
+    def classify_reach(self, reach: PathReach) -> FileScope:
+        """The strictest scope of *reach* — one call's reach."""
+        return self.scope_policy.classify_reach(reach)
 
     def elevate(self, perm: Permission, scope: FileScope) -> Permission:
         """*perm* with its risk raised to the floor *scope* demands.
@@ -425,6 +456,7 @@ class PermissionManager:
         params: dict,
         *,
         permission: Permission | None = None,
+        analysis: CallAnalysis | None = None,
     ) -> str:
         """What a call refused with :attr:`Decision.DENY` reports.
 
@@ -432,19 +464,29 @@ class PermissionManager:
         transcript, so it names what was refused and says that retrying
         is pointless — a bare refusal invites the same call, spelled
         differently.  A call whose inherent risk is ``FORBIDDEN`` is
-        refused by its own permission: the tool names the banned
-        construct, since there is no path to name.
+        refused by its own permission: the prepared analysis carries the
+        sentence naming the banned construct, since there is no path to
+        name.  A restricted path is named from the same reach.
         """
+        if analysis is not None:
+            permission = analysis.permission
         if permission is not None and permission.risk is RiskLevel.FORBIDDEN:
-            reason = tool.forbidden_reason(**params) or "forbidden by policy"
+            reason = (
+                analysis.forbidden_reason
+                if analysis is not None and analysis.forbidden_reason
+                else "forbidden by policy"
+            )
             return (
                 f"Blocked: {tool.summarize_call(**params)} is forbidden: "
                 f"{reason}. The call was not executed and cannot be "
                 "approved — tell the user what you need to do instead."
             )
-        match = self.scope_policy.restricted_match(
-            tool.get_scope_paths(**params)
+        paths = (
+            self.scope_policy.scope_paths(analysis.reach)
+            if analysis is not None
+            else []
         )
+        match = self.scope_policy.restricted_match(paths)
         where = f"'{match}'" if match is not None else "a restricted path"
         return (
             f"Blocked: {tool.summarize_call(**params)} touches {where}, "

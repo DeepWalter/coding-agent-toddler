@@ -12,7 +12,7 @@ import os
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from toddler.tools.base import BaseTool, ToolResult
+from toddler.tools.base import BaseTool, CallAnalysis, ToolResult
 from toddler.tools.policy import ActionType, Permission, RiskLevel
 from toddler.tools.registry import TOOL_CATALOG
 
@@ -110,8 +110,8 @@ class _RepoScopedTool(BaseTool):
 
     path_params = ("repo_path",)
 
-    def get_scope_paths(self, **kwargs) -> list[Path]:
-        return super().get_scope_paths(
+    def analyze_call(self, **kwargs) -> CallAnalysis:
+        return super().analyze_call(
             repo_path=kwargs.get("repo_path") or Path.cwd()
         )
 
@@ -455,10 +455,15 @@ class GitBranch(_RepoScopedTool):
     # Dynamic: listing is a safe read; creating/deleting is a mutating write
     permission = Permission(ActionType.READ, RiskLevel.SAFE)
 
-    def get_permission(self, **kwargs) -> Permission:
+    def analyze_call(self, **kwargs) -> CallAnalysis:
+        permission = self.permission
         if kwargs.get("name") or kwargs.get("delete"):
-            return Permission(ActionType.WRITE, RiskLevel.MUTATING)
-        return Permission(ActionType.READ, RiskLevel.SAFE)
+            permission = Permission(ActionType.WRITE, RiskLevel.MUTATING)
+        repo = {"repo_path": kwargs.get("repo_path") or Path.cwd()}
+        return CallAnalysis(
+            permission=permission,
+            reach=self._reach_for_permission(permission, repo),
+        )
 
     async def execute(
         self,
