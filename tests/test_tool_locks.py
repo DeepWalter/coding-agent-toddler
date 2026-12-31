@@ -242,13 +242,25 @@ async def test_table_multi_path_acquire_is_atomic(tmp_path):
     await asyncio.sleep(0)
     assert "enter:multi" not in log
 
-    # The blocked multi-path request must not be holding a.
-    await asyncio.wait_for(_hold(table, [first_path], "a", log), 5)
-    assert log == ["enter:b", "enter:a", "exit:a"]
+    # The blocked multi-path request holds nothing: a disjoint path still
+    # proceeds, while an overlapping request queues behind it.
+    third_path = (tmp_path / "c.txt").resolve()
+    await asyncio.wait_for(_hold(table, [third_path], "c", log), 5)
+    assert log == ["enter:b", "enter:c", "exit:c"]
+
+    overlapping = asyncio.create_task(
+        _hold(table, [first_path], "a", log),
+    )
+    await asyncio.sleep(0)
+    assert "enter:a" not in log
 
     blocker_release.set()
-    await asyncio.wait_for(asyncio.gather(blocker, multi), 5)
-    assert log[-2:] == ["enter:multi", "exit:multi"]
+    await asyncio.wait_for(
+        asyncio.gather(blocker, multi, overlapping), 5,
+    )
+    assert log[-4:] == [
+        "enter:multi", "exit:multi", "enter:a", "exit:a",
+    ]
 
 
 @pytest.mark.asyncio
@@ -897,3 +909,129 @@ async def test_manager_shared_readers_run_together_writer_waits_for_all(
     )
     assert all(result.success for result in results)
     assert tool.log[-2:] == ["start:c3", "end:c3"]
+
+@pytest.mark.asyncio
+async def test_table_new_reader_waits_behind_queued_writer(tmp_path):
+    table = PathLockTable()
+    path = (tmp_path / "a.txt").resolve()
+    log: list[str] = []
+    holder_entered = asyncio.Event()
+    holder_release = asyncio.Event()
+    writer_entered = asyncio.Event()
+    writer_release = asyncio.Event()
+    late_entered = asyncio.Event()
+    late_release = asyncio.Event()
+
+    holder = asyncio.create_task(_hold(
+        table, LockRequest(reads=(path,)), "holder", log,
+        entered=holder_entered, release=holder_release,
+    ))
+    await asyncio.wait_for(holder_entered.wait(), 5)
+    writer = asyncio.create_task(_hold(
+        table, LockRequest(writes=(path,)), "writer", log,
+        entered=writer_entered, release=writer_release,
+    ))
+    await asyncio.sleep(0)
+    late = asyncio.create_task(_hold(
+        table, LockRequest(reads=(path,)), "late", log,
+        entered=late_entered, release=late_release,
+    ))
+    await asyncio.sleep(0)
+    assert log == ["enter:holder"]
+
+    holder_release.set()
+    await asyncio.wait_for(writer_entered.wait(), 5)
+    assert log == ["enter:holder", "exit:holder", "enter:writer"]
+    assert not late_entered.is_set()
+
+    writer_release.set()
+    await asyncio.wait_for(late_entered.wait(), 5)
+    late_release.set()
+    await asyncio.wait_for(
+        asyncio.gather(holder, writer, late), 5,
+    )
+    assert log == [
+        "enter:holder", "exit:holder",
+        "enter:writer", "exit:writer",
+        "enter:late", "exit:late",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_table_disjoint_reader_skips_past_queued_writer(tmp_path):
+    table = PathLockTable()
+    first_path = (tmp_path / "a.txt").resolve()
+    second_path = (tmp_path / "b.txt").resolve()
+    log: list[str] = []
+    holder_entered = asyncio.Event()
+    holder_release = asyncio.Event()
+    writer_entered = asyncio.Event()
+    writer_release = asyncio.Event()
+
+    holder = asyncio.create_task(_hold(
+        table, LockRequest(reads=(first_path,)), "holder", log,
+        entered=holder_entered, release=holder_release,
+    ))
+    await asyncio.wait_for(holder_entered.wait(), 5)
+    writer = asyncio.create_task(_hold(
+        table, LockRequest(writes=(first_path,)), "writer", log,
+        entered=writer_entered, release=writer_release,
+    ))
+    await asyncio.sleep(0)
+
+    await asyncio.wait_for(
+        _hold(
+            table, LockRequest(reads=(second_path,)), "other", log,
+        ),
+        5,
+    )
+    assert not writer_entered.is_set()
+    assert log == ["enter:holder", "enter:other", "exit:other"]
+
+    holder_release.set()
+    await asyncio.wait_for(writer_entered.wait(), 5)
+    writer_release.set()
+    await asyncio.wait_for(asyncio.gather(holder, writer), 5)
+
+
+@pytest.mark.asyncio
+async def test_table_cancelled_waiter_unblocks_later_conflicting(
+    tmp_path,
+):
+    table = PathLockTable()
+    first_path = (tmp_path / "a.txt").resolve()
+    second_path = (tmp_path / "c.txt").resolve()
+    log: list[str] = []
+    holder_entered = asyncio.Event()
+    holder_release = asyncio.Event()
+    late_entered = asyncio.Event()
+    late_release = asyncio.Event()
+
+    holder = asyncio.create_task(_hold(
+        table, LockRequest(reads=(second_path,)), "holder", log,
+        entered=holder_entered, release=holder_release,
+    ))
+    await asyncio.wait_for(holder_entered.wait(), 5)
+    writer = asyncio.create_task(_hold(
+        table,
+        LockRequest(writes=(first_path, second_path)),
+        "writer", log,
+    ))
+    await asyncio.sleep(0)
+    late = asyncio.create_task(_hold(
+        table, LockRequest(reads=(first_path,)), "late", log,
+        entered=late_entered, release=late_release,
+    ))
+    await asyncio.sleep(0)
+    assert log == ["enter:holder"]
+
+    writer.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await writer
+    await asyncio.wait_for(late_entered.wait(), 5)
+    assert log == ["enter:holder", "enter:late"]
+
+    late_release.set()
+    holder_release.set()
+    await asyncio.wait_for(asyncio.gather(holder, late), 5)
+

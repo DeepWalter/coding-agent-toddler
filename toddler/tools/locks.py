@@ -12,6 +12,10 @@ each other and conflict only with writes; a call whose reach includes an
 unresolved read carries a global read barrier (conflicts with every
 write, shares with reads), and one with an unresolved write is
 ``exclusive`` (conflicts with every reservation, reads included).
+Admission is first-come among conflicting requests: a new request waits
+behind an earlier pending request it conflicts with, so a stream of
+readers cannot starve a queued writer, while requests over disjoint
+paths still proceed.
 """
 
 from __future__ import annotations
@@ -31,6 +35,13 @@ __all__ = [
     "PathLockTable",
     "resolve_lock_request",
 ]
+
+
+@dataclass(eq=False)
+class _Pending:
+    """A request waiting for admission, in arrival order."""
+
+    request: LockRequest
 
 
 @dataclass(frozen=True)
@@ -141,6 +152,7 @@ class PathLockTable:
 
     def __init__(self) -> None:
         self._active: dict[object, LockRequest] = {}
+        self._pending: list[_Pending] = []
         self._waiters: set[asyncio.Future[None]] = set()
 
     @staticmethod
@@ -188,6 +200,23 @@ class PathLockTable:
             for active in self._active.values()
         )
 
+    def _admissible(self, pending: _Pending) -> bool:
+        """Whether *pending* may enter now.
+
+        It must be compatible with every active reservation and must not
+        conflict with a request already waiting ahead of it — conflicting
+        admission is first-come, so new readers cannot overtake a queued
+        writer, while requests over disjoint paths still proceed.
+        """
+        if self._conflicts(pending.request):
+            return False
+        for earlier in self._pending:
+            if earlier is pending:
+                break
+            if self._conflicts_with(pending.request, earlier.request):
+                return False
+        return True
+
     async def _wait_for_change(self) -> None:
         """Wait until a reservation is released or the task is cancelled."""
         waiter = asyncio.get_running_loop().create_future()
@@ -211,14 +240,24 @@ class PathLockTable:
 
         An empty request yields without recording anything; an exclusive
         request waits for every active reservation and blocks every new
-        one until it is released.
+        one until it is released.  A request that conflicts with an
+        earlier waiter queues behind it; cancelling a waiter removes it
+        from the queue and wakes the requests that were queued behind it.
         """
         if request.empty:
             yield
             return
+        pending = _Pending(request)
+        self._pending.append(pending)
+        try:
+            while not self._admissible(pending):
+                await self._wait_for_change()
+        except BaseException:
+            self._pending.remove(pending)
+            self._notify_waiters()
+            raise
+        self._pending.remove(pending)
         token = object()
-        while self._conflicts(request):
-            await self._wait_for_change()
         self._active[token] = request
         try:
             yield
